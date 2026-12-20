@@ -27,6 +27,10 @@ jobs:
           java-version: '21'
           cache: gradle
 
+      - name: Check injected JavaScript syntax (node --check)
+        shell: bash
+        run: python3 tools/check_injected_js.py
+
       - name: Test pinyin dictionary engine (desktop JVM)
         shell: bash
         run: |

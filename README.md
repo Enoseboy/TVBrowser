@@ -109,6 +109,7 @@
 
 - 字典：`app/src/main/assets/pinyin.txt`（6500 常用字 + 30000 常用词，按词频排序，带主读音标记与音节分隔）。
 - 重新生成：`python tools/gen_pinyin_dict.py app/src/main/assets/pinyin.txt 6500 30000`（依赖 `pip install pypinyin` 和同目录下的 `jieba_dict.txt`，脚本头部有下载地址）。
+- 注入 JS 语法检查（Node）：`python tools/check_injected_js.py`（提取 Inject.java 里的 6 段注入脚本逐个 `node --check`；CI 也会跑）。
 - 桌面 JVM 冒烟测试（不需要 Android 设备；CI 每次构建前也会自动跑一遍）：
   ```
   javac -encoding UTF-8 -d /tmp/py app/src/main/java/app/tvbrowser/PinyinDict.java tools/PinyinDictTest.java
