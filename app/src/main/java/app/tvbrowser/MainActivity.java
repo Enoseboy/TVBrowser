@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -891,6 +892,7 @@ public class MainActivity extends Activity {
     private void openMenu() {
         if (mode != MODE_PAGE) return;
         if (fullscreenView != null) return;
+        hideIme();
         removeOverlayView();
         mode = MODE_OVERLAY;
 
@@ -970,7 +972,12 @@ public class MainActivity extends Activity {
         overlayView = overlay;
         raiseBanner();
         final Button ff = first;
-        overlay.post(() -> { if (ff != null) ff.requestFocus(); });
+        overlay.post(() -> {
+            if (ff != null) ff.requestFocus();
+            hideIme();
+            ui.postDelayed(this::hideIme, 150);
+            ui.postDelayed(this::hideIme, 400);
+        });
     }
 
     private void onMenuAction(String label) {
@@ -1202,6 +1209,7 @@ public class MainActivity extends Activity {
     private interface PanelFill { void fill(LinearLayout list); }
 
     private void showPanel(String title, PanelFill fill) {
+        hideIme();
         removeOverlayView();
         mode = MODE_OVERLAY;
 
@@ -1221,10 +1229,9 @@ public class MainActivity extends Activity {
 
         ScrollView sc = new ScrollView(this);
         sc.setFocusable(false);
-        sc.setClipChildren(false);
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setClipChildren(false);
+        list.setClipChildren(true);
         fill.fill(list);
         sc.addView(list);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
@@ -1253,8 +1260,12 @@ public class MainActivity extends Activity {
         raiseBanner();
 
         list.post(() -> {
+            sc.setClipBounds(new Rect(0, 0, sc.getWidth(), sc.getHeight()));
             View f = findFirstFocusable(list);
             if (f != null) f.requestFocus();
+            hideIme();
+            ui.postDelayed(this::hideIme, 150);
+            ui.postDelayed(this::hideIme, 400);
         });
     }
 
@@ -1330,6 +1341,9 @@ public class MainActivity extends Activity {
                     mode = MODE_PAGE;
                     selectTab(idx);
                 });
+                open.setSingleLine(true);
+                open.setMaxLines(1);
+                open.setEllipsize(TextUtils.TruncateAt.END);
                 Button close = listButton("关闭", v -> {
                     closeTab(idx);
                     showTabsPanel();
@@ -1850,6 +1864,8 @@ public class MainActivity extends Activity {
             }
         } else if (w != null) {
             w.requestFocus();
+            // Regaining WebView focus can make Chromium ask the system IME to show again; hide it once focus settled.
+            ui.postDelayed(this::hideIme, 180);
         }
     }
 
@@ -1888,8 +1904,10 @@ public class MainActivity extends Activity {
     private void hideIme() {
         try {
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm == null) return;
             View f = getCurrentFocus();
-            if (imm != null && f != null) imm.hideSoftInputFromWindow(f.getWindowToken(), 0);
+            View target = f != null ? f : getWindow().getDecorView();
+            if (target.getWindowToken() != null) imm.hideSoftInputFromWindow(target.getWindowToken(), 0);
         } catch (Exception ignored) {}
     }
 

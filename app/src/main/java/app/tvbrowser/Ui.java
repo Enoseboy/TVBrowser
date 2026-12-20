@@ -20,7 +20,7 @@ final class Ui {
     static final int BG = 0xFF0B0B0D;             // tvOS near-black canvas
     static final int PANEL = 0x1FFFFFFF;          // translucent white card fill (12%)
     static final int PANEL_STROKE = 0;            // tvOS cards have no borders
-    static final int GLASS = 0xE61C1C1E;          // dark glass surface for panels
+    static final int GLASS = 0xF51C1C1E;          // dark glass surface for panels (near-opaque so page text behind does not bleed into labels)
     static final int TEXT = 0xFFF5F5F7;           // primary label
     static final int MUTED = 0xFF98989F;          // secondary label
     static final int ACCENT = 0xFFFFFFFF;         // focused card fill (white)
