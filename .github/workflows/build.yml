@@ -66,4 +66,8 @@ jobs:
               --title "TVBrowser 最新构建" \
               --notes "自动构建的最新调试版 APK（每次推送到 main 自动更新）。安装：下载本页 APK 拷到 U 盘插电视安装，或 adb install。"
           fi
+          # keep only the newest APK in the rolling release
+          for old_asset in $(gh release view latest-build --json assets --jq '.assets[].name'); do
+            gh release delete-asset latest-build "$old_asset" -y || true
+          done
           gh release upload latest-build dist/*.apk --clobber

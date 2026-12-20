@@ -24,6 +24,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.URLUtil;
 import android.webkit.WebChromeClient;
@@ -69,9 +70,12 @@ public class MainActivity extends Activity {
     private int mode = MODE_PAGE;
 
     private View overlayView;
-    private FrameLayout addressOverlay;
+    private FrameLayout entryOverlay;
     private EditText addrEdit;
     private KeyPad keypad;
+    private boolean entryForPage = false;
+    private int modeBeforeEntry = MODE_PAGE;
+    private long ignoreInputUntil = 0;
 
     private View fullscreenView;
     private CustomViewCallback fullscreenCallback;
@@ -103,7 +107,7 @@ public class MainActivity extends Activity {
         setIntent(intent);
         String url = intentUrl(intent);
         if (url == null || url.isEmpty()) return;
-        if (mode == MODE_ADDRESS) closeAddress();
+        if (mode == MODE_ADDRESS) closeTextEntry();
         else if (mode == MODE_OVERLAY) closeOverlay();
         else if (mode == MODE_MOUSE) exitMouseMode();
         openUrl(url);
@@ -284,6 +288,7 @@ public class MainActivity extends Activity {
         w.setWebViewClient(new TvClient());
         w.setWebChromeClient(new TvChrome());
         w.setDownloadListener(this::onDownload);
+        w.addJavascriptInterface(new TvBridge(), "TVBHost");
         if (Build.VERSION.SDK_INT >= 26) w.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         return w;
     }
@@ -388,6 +393,7 @@ public class MainActivity extends Activity {
             }
             if (!tab.home) Prefs.addHistory(MainActivity.this, tab.title, tab.url);
             view.evaluateJavascript(Inject.JS_FOCUS, null);
+            view.evaluateJavascript(Inject.JS_INPUT_HOOK, null);
             view.evaluateJavascript(Inject.JS_MOUSE, null);
             if (view == currentWeb()) {
                 progress.setVisibility(View.GONE);
@@ -651,7 +657,7 @@ public class MainActivity extends Activity {
 
         if (mode == MODE_ADDRESS) {
             if (up && kc == KeyEvent.KEYCODE_BACK) {
-                closeAddress();
+                closeTextEntry();
                 return true;
             }
             return super.dispatchKeyEvent(e);
@@ -737,12 +743,13 @@ public class MainActivity extends Activity {
         long t = SystemClock.uptimeMillis();
         w.dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, keyCode, 0));
         w.dispatchKeyEvent(new KeyEvent(t, t + 20, KeyEvent.ACTION_UP, keyCode, 0));
+        ui.postDelayed(() -> checkActiveInput(w), 60);
     }
 
     @Override
     public void onBackPressed() {
         if (fullscreenView != null) { hideFullscreen(); return; }
-        if (mode == MODE_ADDRESS) { closeAddress(); return; }
+        if (mode == MODE_ADDRESS) { closeTextEntry(); return; }
         if (mode == MODE_OVERLAY) { closeOverlay(); return; }
         if (mode == MODE_MOUSE) { exitMouseMode(); return; }
         handleBack();
@@ -1164,21 +1171,54 @@ public class MainActivity extends Activity {
         });
     }
 
-    // ------------------------------------------------------------------ address bar + keypad
+    // ------------------------------------------------------------------ text entry: address bar + web input panel
 
     private void openAddressBar() {
         if (mode == MODE_ADDRESS) return;
-        removeOverlayView();
-        mode = MODE_ADDRESS;
+        String initial = "";
+        BrowserTab ct = current();
+        if (ct != null && !ct.home && !ct.url.isEmpty()) initial = ct.url;
+        openTextEntry(false, "text", "", initial);
+    }
 
-        addressOverlay = new FrameLayout(this);
-        addressOverlay.setBackgroundColor(Ui.BG);
+    /** Opens the on-screen keypad to type into a web page input (does not rely on the TV's system IME). */
+    private void openInputPanel(String kind, String hint, String value) {
+        openTextEntry(true, kind, hint, value);
+    }
+
+    private void openTextEntry(boolean forPage, String kind, String hint, String initial) {
+        if (mode == MODE_ADDRESS) return;
+        removeOverlayView();
+        entryForPage = forPage;
+        modeBeforeEntry = mode;
+        if (mode == MODE_MOUSE) {
+            mouseBadge.setVisibility(View.GONE);
+            WebView mw = currentWeb();
+            if (mw != null) mw.evaluateJavascript("window.__tvb && window.__tvb.hide()", null);
+        }
+        mode = MODE_ADDRESS;
+        hideIme();
+        if (forPage) {
+            // Suppress page focusin callbacks for the whole time the panel is open (and the short grace after it closes),
+            // otherwise the focus restore when the WebView regains view focus would overwrite window.__tvb_input.
+            WebView sw = currentWeb();
+            if (sw != null) sw.evaluateJavascript("window.__tvbSuppressInputUntil = Date.now() + 3600000;", null);
+        }
+
+        entryOverlay = new FrameLayout(this);
+        entryOverlay.setBackgroundColor(Ui.BG);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         int pad = Ui.dp(this, 26);
         col.setPadding(pad, pad, pad, pad);
 
-        TextView label = Ui.text(this, "地址或搜索", 22, Ui.ACCENT, true);
+        String cleanHint = hint == null ? "" : hint.trim();
+        String titleText = forPage
+                ? (cleanHint.isEmpty() ? "输入内容" : "输入：" + cleanHint)
+                : "地址或搜索";
+        TextView label = Ui.text(this, titleText, 22, Ui.ACCENT, true);
+        label.setSingleLine(true);
+        label.setEllipsize(TextUtils.TruncateAt.END);
         col.addView(label);
 
         addrEdit = new EditText(this);
@@ -1186,18 +1226,18 @@ public class MainActivity extends Activity {
         addrEdit.setTextSize(21);
         addrEdit.setTextColor(Ui.TEXT);
         addrEdit.setHintTextColor(0xFF6C8098);
-        addrEdit.setHint("输入网址或搜索内容");
+        addrEdit.setHint(forPage
+                ? (cleanHint.isEmpty() ? "请输入" : cleanHint)
+                : "输入网址或搜索内容");
         addrEdit.setBackground(Ui.inputBg(this));
         addrEdit.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 16), Ui.dp(this, 10));
         addrEdit.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                | InputType.TYPE_TEXT_VARIATION_URI);
+                | (forPage ? 0 : InputType.TYPE_TEXT_VARIATION_URI));
         addrEdit.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
         addrEdit.setShowSoftInputOnFocus(false);
-
-        BrowserTab ct = current();
-        if (ct != null && !ct.home && !ct.url.isEmpty()) {
-            addrEdit.setText(ct.url);
+        if (initial != null && !initial.isEmpty()) {
+            addrEdit.setText(initial);
             addrEdit.selectAll();
         }
 
@@ -1206,17 +1246,19 @@ public class MainActivity extends Activity {
         elp.topMargin = Ui.dp(this, 10);
         col.addView(addrEdit, elp);
 
-        keypad = new KeyPad(this);
+        keypad = new KeyPad(this, "num".equals(kind));
         LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         klp.topMargin = Ui.dp(this, 14);
         col.addView(keypad, klp);
 
-        TextView hint = Ui.text(this, "输入网址或关键词 · 确定键=转到 · 按↓进入键盘 · 返回键=关闭", 14, Ui.MUTED, false);
+        TextView hintView = Ui.text(this, forPage
+                ? "方向键选字 · 确定键输入 · 选「完成」写入网页 · 返回键取消"
+                : "输入网址或关键词 · 确定键=转到 · 按↓进入键盘 · 返回键=关闭", 14, Ui.MUTED, false);
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hlp.topMargin = Ui.dp(this, 12);
-        col.addView(hint, hlp);
+        col.addView(hintView, hlp);
 
         addrEdit.setOnKeyListener((v, keyCode, event) -> {
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
@@ -1226,7 +1268,7 @@ public class MainActivity extends Activity {
                 }
                 if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_DPAD_CENTER
                         || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
-                    submitAddress();
+                    submitEntry();
                     return true;
                 }
             }
@@ -1248,8 +1290,9 @@ public class MainActivity extends Activity {
                 case "清空":
                     addrEdit.setText("");
                     break;
+                case "完成":
                 case "转到":
-                    submitAddress();
+                    submitEntry();
                     break;
                 case "输入法": {
                     addrEdit.setShowSoftInputOnFocus(true);
@@ -1264,10 +1307,28 @@ public class MainActivity extends Activity {
             }
         });
 
-        addressOverlay.addView(col);
-        root.addView(addressOverlay, new FrameLayout.LayoutParams(
+        entryOverlay.addView(col);
+        root.addView(entryOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        addressOverlay.post(() -> { if (addrEdit != null) addrEdit.requestFocus(); });
+        entryOverlay.post(() -> { if (addrEdit != null) addrEdit.requestFocus(); });
+        if (forPage) {
+            ui.postDelayed(this::hideIme, 200);
+            ui.postDelayed(this::hideIme, 600);
+        }
+    }
+
+    /** JS -> Java bridge for web pages. Only reports text-field focus; no page-controlled actions. */
+    private class TvBridge {
+        @JavascriptInterface
+        public void onInputFocus(final String kind, final String hint, final String value) {
+            ui.post(() -> {
+                if (SystemClock.uptimeMillis() < ignoreInputUntil) return;
+                if (mode != MODE_PAGE && mode != MODE_MOUSE) return;
+                if (entryOverlay != null || fullscreenView != null) return;
+                String k = "num".equals(kind) ? "num" : "text";
+                openInputPanel(k, hint == null ? "" : hint, value == null ? "" : value);
+            });
+        }
     }
 
     private void insertAtCursor(String s) {
@@ -1297,26 +1358,86 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void submitAddress() {
+    private void submitEntry() {
         if (addrEdit == null) return;
         String raw = addrEdit.getText() == null ? "" : addrEdit.getText().toString();
+        if (entryForPage) {
+            WebView w = currentWeb();
+            if (w != null) w.evaluateJavascript(Inject.jsSetInputValue(raw), null);
+            closeTextEntry();
+            return;
+        }
         String url = Prefs.toUrlOrSearch(this, raw);
         if (url.isEmpty()) return;
-        closeAddress();
+        closeTextEntry();
         openUrl(url);
     }
 
-    private void closeAddress() {
+    private void closeTextEntry() {
         hideIme();
-        if (addressOverlay != null) {
-            try { root.removeView(addressOverlay); } catch (Exception ignored) {}
-            addressOverlay = null;
+        if (entryOverlay != null) {
+            try { root.removeView(entryOverlay); } catch (Exception ignored) {}
+            entryOverlay = null;
         }
         addrEdit = null;
         keypad = null;
+        boolean wasEntry = mode == MODE_ADDRESS;
+        if (wasEntry) mode = modeBeforeEntry;
         if (mode == MODE_ADDRESS) mode = MODE_PAGE;
         WebView w = currentWeb();
-        if (w != null) w.requestFocus();
+        if (wasEntry && entryForPage) {
+            // Blur the page field (so arrow keys navigate again) and remember where it was.
+            if (w != null) w.evaluateJavascript(Inject.JS_BLUR_INPUT, null);
+            // Returning view focus to the WebView may re-fire focusin on the page field; don't reopen the panel for it.
+            ignoreInputUntil = SystemClock.uptimeMillis() + 700;
+            if (w != null) w.evaluateJavascript("setTimeout(function () { window.__tvbSuppressInputUntil = 0; }, 600);", null);
+            ui.postDelayed(() -> {
+                if (entryOverlay != null) return;
+                WebView ww = currentWeb();
+                if (ww != null) ww.evaluateJavascript(Inject.JS_BLUR_INPUT, null);
+            }, 160);
+        }
+        if (mode == MODE_MOUSE) {
+            mouseBadge.setVisibility(View.VISIBLE);
+            if (w != null) {
+                w.evaluateJavascript(Inject.JS_MOUSE, null);
+                w.evaluateJavascript("window.__tvb && window.__tvb.show()", null);
+            }
+        } else if (w != null) {
+            w.requestFocus();
+        }
+    }
+
+    // ------------------------------------------------------------------ web input bridge: detect focused field, write value back
+
+    private void checkActiveInput(WebView w) {
+        if (w == null || w != currentWeb()) return;
+        if (mode != MODE_PAGE && mode != MODE_MOUSE) return;
+        if (entryOverlay != null || fullscreenView != null) return;
+        w.evaluateJavascript(Inject.JS_ACTIVE_INPUT, value -> {
+            if (value == null) return;
+            String json = unquoteJsonString(value);
+            if (json == null || json.isEmpty()) return;
+            try {
+                org.json.JSONObject o = new org.json.JSONObject(json);
+                String kind = o.optString("kind");
+                if (kind.isEmpty()) return;
+                if (mode != MODE_PAGE && mode != MODE_MOUSE) return;
+                if (entryOverlay != null) return;
+                openInputPanel(kind, o.optString("hint"), o.optString("value"));
+            } catch (Exception ignored) {}
+        });
+    }
+
+    /** evaluateJavascript delivers a JSON string literal; unwrap it to the raw string it carries. */
+    private static String unquoteJsonString(String value) {
+        if (value == null) return null;
+        try {
+            Object o = new org.json.JSONTokener(value).nextValue();
+            if (o instanceof String) return (String) o;
+            if (o == org.json.JSONObject.NULL) return "";
+        } catch (Exception ignored) {}
+        return null;
     }
 
     private void hideIme() {
@@ -1363,6 +1484,8 @@ public class MainActivity extends Activity {
 
     private void mouseClick() {
         WebView w = currentWeb();
-        if (w != null) w.evaluateJavascript("window.__tvb && window.__tvb.click()", null);
+        if (w == null) return;
+        w.evaluateJavascript("window.__tvb && window.__tvb.click()", null);
+        ui.postDelayed(() -> checkActiveInput(w), 120);
     }
 }
