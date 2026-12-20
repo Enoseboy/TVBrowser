@@ -15,9 +15,21 @@ android {
         versionName = "0.1.0"
     }
 
+    signingConfigs {
+        // Public debug key checked in on purpose: every CI build is signed with the same key
+        // so a newer APK can be installed over an older one without uninstalling first.
+        create("tvDebug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("tvDebug")
         }
         release {
             isMinifyEnabled = false
