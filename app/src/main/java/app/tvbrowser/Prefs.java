@@ -66,6 +66,82 @@ final class Prefs {
     static int zoom(Context c) { return sp(c).getInt("zoom", 100); }
     static void setZoom(Context c, int v) { sp(c).edit().putInt("zoom", v).apply(); }
 
+    // ---------- pinyin input ----------
+
+    static boolean pinyinOn(Context c) { return sp(c).getBoolean("pinyin", true); }
+    static void setPinyinOn(Context c, boolean v) { sp(c).edit().putBoolean("pinyin", v).apply(); }
+
+    // ---------- virtual mouse speed ----------
+
+    static final String[] MOUSE_SPEED_NAMES = {"慢", "标准", "快"};
+    static final float[] MOUSE_SPEED_VALUES = {0.6f, 1.0f, 1.5f};
+
+    static int mouseSpeed(Context c) {
+        int v = sp(c).getInt("mouse_speed", 1);
+        return (v < 0 || v >= MOUSE_SPEED_VALUES.length) ? 1 : v;
+    }
+    static void setMouseSpeed(Context c, int v) { sp(c).edit().putInt("mouse_speed", v).apply(); }
+    static float mouseSpeedValue(Context c) { return MOUSE_SPEED_VALUES[mouseSpeed(c)]; }
+
+    // ---------- downloads ----------
+
+    static final class Download {
+        public final long id;
+        public final String name;
+        public final String url;
+        public final long ts;
+        Download(long id, String name, String url, long ts) {
+            this.id = id;
+            this.name = name == null ? "" : name;
+            this.url = url == null ? "" : url;
+            this.ts = ts;
+        }
+    }
+
+    static List<Download> downloads(Context c) {
+        List<Download> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(sp(c).getString("downloads", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                out.add(new Download(o.optLong("id"), o.optString("n"), o.optString("u"), o.optLong("ts")));
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    static void addDownload(Context c, long id, String name, String url) {
+        List<Download> out = new ArrayList<>();
+        out.add(new Download(id, name, url, System.currentTimeMillis()));
+        for (Download d : downloads(c)) {
+            if (d.id == id) continue;
+            if (out.size() >= 50) break;
+            out.add(d);
+        }
+        saveDownloads(c, out);
+    }
+
+    static void removeDownload(Context c, long id) {
+        List<Download> out = new ArrayList<>();
+        for (Download d : downloads(c)) if (d.id != id) out.add(d);
+        saveDownloads(c, out);
+    }
+
+    private static void saveDownloads(Context c, List<Download> list) {
+        JSONArray arr = new JSONArray();
+        try {
+            for (Download d : list) {
+                JSONObject o = new JSONObject();
+                o.put("id", d.id);
+                o.put("n", d.name);
+                o.put("u", d.url);
+                o.put("ts", d.ts);
+                arr.put(o);
+            }
+        } catch (Exception ignored) {}
+        sp(c).edit().putString("downloads", arr.toString()).apply();
+    }
+
     /** Turn typed text into a URL: explicit schemes pass through, host-like text gets https://, anything else searches. */
     static String toUrlOrSearch(Context c, String raw) {
         String s = raw == null ? "" : raw.trim();

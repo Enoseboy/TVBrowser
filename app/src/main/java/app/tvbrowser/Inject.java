@@ -12,7 +12,7 @@ final class Inject {
                 if (!document.getElementById('__tvb_style')) {
                   var st = document.createElement('style');
                   st.id = '__tvb_style';
-                  st.textContent = ':focus { outline: 4px solid #ffd633 !important; outline-offset: 2px !important; } a:focus, button:focus, input:focus, select:focus, textarea:focus, [tabindex]:focus { box-shadow: 0 0 0 4px rgba(255,214,51,0.55) !important; }';
+                  st.textContent = ':focus { outline: 3px solid rgba(255,255,255,0.8) !important; outline-offset: 3px !important; }';
                   (document.head || document.documentElement).appendChild(st);
                 }
               } catch (e) {}
@@ -126,7 +126,8 @@ final class Inject {
             (function () {
               if (window.__tvb) return;
               var NS = window.__tvb = {};
-              var st = { x: Math.floor(window.innerWidth / 2), y: Math.floor(window.innerHeight / 2), visible: false, last: null };
+              var st = { x: Math.floor(window.innerWidth / 2), y: Math.floor(window.innerHeight / 2), visible: false,
+                         last: null, lastDoc: null, lastWin: null, speed: 1, dragging: false, drag: null };
 
               function ensure() {
                 var el = document.getElementById('__tvb_cursor');
@@ -135,9 +136,9 @@ final class Inject {
                 el.id = '__tvb_cursor';
                 el.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;display:none;';
                 var ring = document.createElement('div');
-                ring.style.cssText = 'position:absolute;left:-21px;top:-21px;width:42px;height:42px;box-sizing:border-box;border-radius:50%;border:4px solid #ffd633;box-shadow:0 0 0 2px rgba(0,0,0,0.8), inset 0 0 0 2px rgba(0,0,0,0.8);';
+                ring.style.cssText = 'position:absolute;left:-21px;top:-21px;width:42px;height:42px;box-sizing:border-box;border-radius:50%;border:4px solid #ffffff;box-shadow:0 0 0 2px rgba(0,0,0,0.8), inset 0 0 0 2px rgba(0,0,0,0.8);';
                 var dot = document.createElement('div');
-                dot.style.cssText = 'position:absolute;left:-4px;top:-4px;width:8px;height:8px;border-radius:50%;background:#ffd633;box-shadow:0 0 0 2px rgba(0,0,0,0.8);';
+                dot.style.cssText = 'position:absolute;left:-4px;top:-4px;width:8px;height:8px;border-radius:50%;background:#ffffff;box-shadow:0 0 0 2px rgba(0,0,0,0.8);';
                 el.appendChild(ring);
                 el.appendChild(dot);
                 return el;
@@ -158,63 +159,150 @@ final class Inject {
               };
               NS.hide = function () {
                 st.visible = false;
+                st.dragging = false;
+                st.drag = null;
                 var el = document.getElementById('__tvb_cursor');
                 if (el) el.style.display = 'none';
               };
+              NS.setSpeed = function (v) { st.speed = (v > 0) ? v : 1; };
+
+              // Element under the pointer; drills into same-origin iframes. cross=true when a cross-origin frame blocks us.
+              function hitAt(x, y) {
+                var win = window, doc = document, el = null, cx = x, cy = y, cross = false;
+                for (var depth = 0; depth < 6; depth++) {
+                  el = doc.elementFromPoint(cx, cy);
+                  if (!el || !el.tagName) break;
+                  var tag = el.tagName.toUpperCase();
+                  if (tag === 'IFRAME' || tag === 'FRAME') {
+                    var sub = null;
+                    try { sub = el.contentDocument || (el.contentWindow && el.contentWindow.document); } catch (e) { sub = null; }
+                    if (!sub) { cross = true; break; }
+                    var r = el.getBoundingClientRect();
+                    cx = cx - r.left - (el.clientLeft || 0);
+                    cy = cy - r.top - (el.clientTop || 0);
+                    doc = sub;
+                    win = sub.defaultView || win;
+                    continue;
+                  }
+                  break;
+                }
+                return { el: el, doc: doc, win: win, x: cx, y: cy, cross: cross };
+              }
+
+              function fire(hit, type, extra) {
+                if (!hit || !hit.el) return;
+                var o = { bubbles: true, cancelable: true, view: hit.win, clientX: hit.x, clientY: hit.y, button: 0, detail: 1 };
+                if (extra) for (var k in extra) o[k] = extra[k];
+                try {
+                  if (type.indexOf('pointer') === 0 && typeof hit.win.PointerEvent === 'function') hit.el.dispatchEvent(new hit.win.PointerEvent(type, o));
+                  else hit.el.dispatchEvent(new hit.win.MouseEvent(type, o));
+                } catch (e) {}
+              }
+
               function edgeScroll(dx, dy) {
                 var sx = Math.round(window.innerWidth * 0.14);
                 var sy = Math.round(window.innerHeight * 0.14);
                 try { window.scrollBy(dx * sx, dy * sy); } catch (e) {}
               }
+
               function hover() {
-                var el = document.elementFromPoint(st.x, st.y);
-                if (!el) return;
-                try {
-                  el.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, view: window, clientX: st.x, clientY: st.y }));
-                } catch (e) {}
-                if (el !== st.last) {
-                  st.last = el;
-                  try { el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true, view: window, clientX: st.x, clientY: st.y })); } catch (e) {}
-                  try { el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false, cancelable: true, view: window, clientX: st.x, clientY: st.y })); } catch (e) {}
+                var hit = hitAt(st.x, st.y);
+                if (!hit.el) return;
+                var moved = (st.last !== hit.el || st.lastDoc !== hit.doc);
+                if (moved && st.last) {
+                  var prev = { el: st.last, doc: st.lastDoc, win: st.lastWin, x: st.x, y: st.y };
+                  fire(prev, 'pointerout', { pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 });
+                  fire(prev, 'pointerleave', { bubbles: false, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 });
+                  fire(prev, 'mouseout', { buttons: 0 });
+                  fire(prev, 'mouseleave', { bubbles: false, buttons: 0 });
+                }
+                fire(hit, 'pointermove', { pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: st.dragging ? 1 : 0 });
+                fire(hit, 'mousemove', { buttons: st.dragging ? 1 : 0 });
+                if (moved) {
+                  st.last = hit.el; st.lastDoc = hit.doc; st.lastWin = hit.win;
+                  fire(hit, 'pointerover', { pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 });
+                  fire(hit, 'pointerenter', { bubbles: false, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 });
+                  fire(hit, 'mouseover', { buttons: 0 });
+                  fire(hit, 'mouseenter', { bubbles: false, buttons: 0 });
                 }
               }
+
               NS.move = function (dx, dy, rep) {
                 if (!st.visible) NS.show();
-                var base = Math.max(22, Math.min(window.innerWidth, window.innerHeight) * 0.062);
+                var base = Math.max(22, Math.min(window.innerWidth, window.innerHeight) * 0.062) * (st.speed || 1);
                 var step = base * (1 + Math.min(rep || 0, 8) * 0.22);
                 var maxX = window.innerWidth - 1;
                 var maxY = window.innerHeight - 1;
                 var nx = st.x + dx * step;
                 var ny = st.y + dy * step;
-                if (nx < 0) { if (dx < 0 && (rep || 0) >= 2) edgeScroll(-1, 0); nx = 0; }
-                if (nx > maxX) { if (dx > 0 && (rep || 0) >= 2) edgeScroll(1, 0); nx = maxX; }
-                if (ny < 0) { if (dy < 0 && (rep || 0) >= 2) edgeScroll(0, -1); ny = 0; }
-                if (ny > maxY) { if (dy > 0 && (rep || 0) >= 2) edgeScroll(0, 1); ny = maxY; }
+                if (!st.dragging) {
+                  if (nx < 0) { if (dx < 0 && (rep || 0) >= 2) edgeScroll(-1, 0); nx = 0; }
+                  if (nx > maxX) { if (dx > 0 && (rep || 0) >= 2) edgeScroll(1, 0); nx = maxX; }
+                  if (ny < 0) { if (dy < 0 && (rep || 0) >= 2) edgeScroll(0, -1); ny = 0; }
+                  if (ny > maxY) { if (dy > 0 && (rep || 0) >= 2) edgeScroll(0, 1); ny = maxY; }
+                } else {
+                  nx = Math.max(0, Math.min(nx, maxX));
+                  ny = Math.max(0, Math.min(ny, maxY));
+                }
                 st.x = nx;
                 st.y = ny;
                 render();
+                if (st.dragging) dragMove(); else hover();
+              };
+
+              function dragMove() {
+                var d = st.drag;
+                if (!d || !d.el) return;
+                var cur = hitAt(st.x, st.y);
+                var hit = { el: d.el, doc: d.doc, win: d.win,
+                            x: (cur.doc === d.doc) ? cur.x : st.x,
+                            y: (cur.doc === d.doc) ? cur.y : st.y };
+                fire(hit, 'pointermove', { pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1 });
+                fire(hit, 'mousemove', { buttons: 1 });
+              }
+
+              // Long-press OK: hold the mouse button down at the current pointer position (drag start).
+              NS.down = function () {
+                var hit = hitAt(st.x, st.y);
+                if (!hit.el) return false;
+                st.dragging = true;
+                st.drag = hit;
+                fire(hit, 'pointerdown', { pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1 });
+                fire(hit, 'mousedown', { buttons: 1 });
+                try { if (hit.el.focus) hit.el.focus({ preventScroll: true }); } catch (e) { try { hit.el.focus(); } catch (e2) {} }
+                return true;
+              };
+              NS.up = function () {
+                var d = st.drag;
+                st.dragging = false;
+                st.drag = null;
+                if (!d || !d.el) return false;
+                var cur = hitAt(st.x, st.y);
+                var hit = { el: d.el, doc: d.doc, win: d.win,
+                            x: (cur.doc === d.doc) ? cur.x : st.x,
+                            y: (cur.doc === d.doc) ? cur.y : st.y };
+                fire(hit, 'pointerup', { pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 });
+                fire(hit, 'mouseup', { buttons: 0 });
                 hover();
+                return true;
               };
+
               NS.click = function () {
-                var el = document.elementFromPoint(st.x, st.y);
-                if (!el) return;
-                var o = { bubbles: true, cancelable: true, view: window, clientX: st.x, clientY: st.y, button: 0, detail: 1 };
-                function fire(type, extra) {
-                  var d = {};
-                  for (var k in o) d[k] = o[k];
-                  if (extra) for (var k2 in extra) d[k2] = extra[k2];
-                  try {
-                    if (type.indexOf('pointer') === 0 && typeof PointerEvent === 'function') el.dispatchEvent(new PointerEvent(type, d));
-                    else el.dispatchEvent(new MouseEvent(type, d));
-                  } catch (e) {}
+                var hit = hitAt(st.x, st.y);
+                if (!hit.el) return;
+                if (hit.cross) {
+                  // Cross-origin iframe: JS events cannot reach inside, ask the native side for a real tap.
+                  if (window.TVBHost && window.TVBHost.tapAt) window.TVBHost.tapAt(st.x, st.y, window.innerWidth, window.innerHeight);
+                  return;
                 }
-                fire('pointerdown', { pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1 });
-                fire('mousedown', { buttons: 1 });
-                try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (e2) {} }
-                fire('pointerup', { pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 });
-                fire('mouseup', { buttons: 0 });
-                fire('click', { buttons: 0 });
+                fire(hit, 'pointerdown', { pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1 });
+                fire(hit, 'mousedown', { buttons: 1 });
+                try { if (hit.el.focus) hit.el.focus({ preventScroll: true }); } catch (e) { try { hit.el.focus(); } catch (e2) {} }
+                fire(hit, 'pointerup', { pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 });
+                fire(hit, 'mouseup', { buttons: 0 });
+                fire(hit, 'click', { buttons: 0 });
               };
+
               window.addEventListener('resize', function () {
                 st.x = Math.max(0, Math.min(st.x, window.innerWidth - 1));
                 st.y = Math.max(0, Math.min(st.y, window.innerHeight - 1));
@@ -223,11 +311,19 @@ final class Inject {
             })();
             """;
 
-    /** Inspects document.activeElement; returns JSON string {kind,hint,value} when a text-like field is focused. */
+    /** Inspects document.activeElement (drilling into same-origin iframes); returns JSON {kind,hint,value} for text-like fields. */
     static final String JS_ACTIVE_INPUT = """
             (function () {
               try {
                 var a = document.activeElement;
+                var guard = 0;
+                while (a && a.tagName && a.tagName.toUpperCase() === 'IFRAME' && guard < 4) {
+                  var d = null;
+                  try { d = a.contentDocument; } catch (e) { d = null; }
+                  if (!d || !d.activeElement) break;
+                  a = d.activeElement;
+                  guard++;
+                }
                 if (!a) return '';
                 var tag = (a.tagName || '').toUpperCase();
                 var kind = '';
@@ -306,13 +402,8 @@ final class Inject {
             (function () {
               if (window.__tvbInputHook) return;
               window.__tvbInputHook = true;
-              document.addEventListener('focusin', function (ev) {
+              function report(el) {
                 try {
-                  var el = ev.target;
-                  if (window.__tvbSuppressInputUntil && Date.now() < window.__tvbSuppressInputUntil) {
-                    try { setTimeout(function () { try { el.blur(); } catch (e2) {} }, 0); } catch (e3) {}
-                    return;
-                  }
                   if (!el || !el.tagName) return;
                   var tag = el.tagName.toUpperCase();
                   var kind = '';
@@ -335,7 +426,170 @@ final class Inject {
                   var val = ('value' in el && el.value != null) ? String(el.value) : (el.textContent || '');
                   window.TVBHost.onInputFocus(kind, hint, val);
                 } catch (e) {}
-              }, true);
+              }
+              function hookDoc(doc) {
+                try {
+                  if (!doc || doc.__tvbHooked) return;
+                  doc.__tvbHooked = true;
+                  doc.addEventListener('focusin', function (ev) {
+                    try {
+                      var el = ev.target;
+                      if (window.__tvbSuppressInputUntil && Date.now() < window.__tvbSuppressInputUntil) {
+                        try { setTimeout(function () { try { el.blur(); } catch (e2) {} }, 0); } catch (e3) {}
+                        return;
+                      }
+                      report(el);
+                    } catch (e) {}
+                  }, true);
+                } catch (e) {}
+              }
+              window.__tvbScanFrames = function () {
+                hookDoc(document);
+                try {
+                  var frames = document.querySelectorAll('iframe, frame');
+                  for (var i = 0; i < frames.length; i++) {
+                    try { if (frames[i].contentDocument) hookDoc(frames[i].contentDocument); } catch (e) {}
+                  }
+                } catch (e) {}
+              };
+              window.__tvbScanFrames();
             })();
             """;
+
+    /** Night mode (CSS invert filter), page zoom and the reader-mode overlay. */
+    static final String JS_EXTRAS = """
+            (function () {
+              if (window.__tvbExtras) return;
+              window.__tvbExtras = true;
+
+              window.__tvbDark = function (on) {
+                var st = document.getElementById('__tvb_dark_css');
+                if (on) {
+                  if (!st) {
+                    st = document.createElement('style');
+                    st.id = '__tvb_dark_css';
+                    st.textContent = 'html{filter:invert(1) hue-rotate(180deg) !important;background:#fff !important;}'
+                      + 'img,video,canvas,iframe,picture,svg,[style*="background-image"]{filter:invert(1) hue-rotate(180deg) !important;}';
+                    (document.head || document.documentElement).appendChild(st);
+                  }
+                } else if (st && st.parentNode) {
+                  st.parentNode.removeChild(st);
+                }
+                return !!on;
+              };
+
+              window.__tvbZoom = function (f) {
+                try {
+                  var v = (f && f !== 1) ? String(f) : '';
+                  if (document.body) document.body.style.zoom = v;
+                } catch (e) {}
+                return f;
+              };
+
+              function escHtml(s) {
+                return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+              }
+
+              window.__tvbReader = {
+                active: function () { return !!document.getElementById('__tvb_reader'); },
+                off: function () {
+                  var o = document.getElementById('__tvb_reader');
+                  if (o && o.parentNode) o.parentNode.removeChild(o);
+                  if (window.TVBHost && window.TVBHost.onReaderExit) { try { window.TVBHost.onReaderExit(); } catch (e) {} }
+                  return false;
+                },
+                on: function () {
+                  try {
+                    var old = document.getElementById('__tvb_reader');
+                    if (old && old.parentNode) old.parentNode.removeChild(old);
+                    function textScore(el) {
+                      var ps = el.querySelectorAll('p, h1, h2, h3, li, blockquote, pre');
+                      var s = 0;
+                      for (var i = 0; i < ps.length; i++) {
+                        var t = (ps[i].innerText || ps[i].textContent || '').trim();
+                        if (t.length >= 12) s += t.length;
+                      }
+                      return s;
+                    }
+                    var best = null, bestScore = 0;
+                    var cands = document.querySelectorAll('article, main, [role="main"], .article, .content, .post, .entry-content, .rich_media_content, #content, #article');
+                    for (var i = 0; i < cands.length; i++) {
+                      var sc = textScore(cands[i]);
+                      if (sc > bestScore) { bestScore = sc; best = cands[i]; }
+                    }
+                    if (!best || bestScore < 200) {
+                      var divs = document.querySelectorAll('div, section');
+                      var lim = Math.min(divs.length, 1200);
+                      for (var j = 0; j < lim; j++) {
+                        var el = divs[j];
+                        var pc = el.getElementsByTagName('p').length;
+                        if (pc < 2) continue;
+                        var sc2 = textScore(el) - pc * 15;
+                        if (sc2 > bestScore) { bestScore = sc2; best = el; }
+                      }
+                    }
+                    var root = best || document.body;
+                    var blocks = root.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, pre, img');
+                    var html = '';
+                    var count = 0;
+                    for (var k = 0; k < blocks.length; k++) {
+                      var b = blocks[k];
+                      var tag = b.tagName.toLowerCase();
+                      if (tag === 'img') {
+                        if (b.src && b.naturalWidth >= 150) html += '<p><img src="' + escHtml(b.src) + '" style="max-width:100%;height:auto;border-radius:8px"></p>';
+                        continue;
+                      }
+                      var txt = (b.innerText || b.textContent || '').trim();
+                      if (txt.length < 2) continue;
+                      if (txt.length > 3000) txt = txt.slice(0, 3000) + '…';
+                      if (tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4') html += '<h2>' + escHtml(txt) + '</h2>';
+                      else if (tag === 'li') html += '<p>• ' + escHtml(txt) + '</p>';
+                      else if (tag === 'blockquote') html += '<blockquote>' + escHtml(txt) + '</blockquote>';
+                      else if (tag === 'pre') html += '<pre>' + escHtml(txt) + '</pre>';
+                      else html += '<p>' + escHtml(txt) + '</p>';
+                      count++;
+                    }
+                    if (count < 3) {
+                      var bodyText = (document.body.innerText || '').trim();
+                      if (bodyText.length < 40) return 0;
+                      html = '';
+                      count = 0;
+                      var parts = bodyText.split('\\n');
+                      for (var p = 0; p < parts.length && count < 400; p++) {
+                        var line = parts[p].trim();
+                        if (line.length < 2) continue;
+                        html += '<p>' + escHtml(line) + '</p>';
+                        count++;
+                      }
+                    }
+                    var title = (document.title || '').trim();
+                    var overlay = document.createElement('div');
+                    overlay.id = '__tvb_reader';
+                    overlay.tabIndex = 0;
+                    overlay.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483646;background:#101820;color:#e8eef5;overflow-y:auto;outline:none !important;box-shadow:none !important;padding:26px 28px 80px;box-sizing:border-box;';
+                    overlay.innerHTML =
+                      '<style>#__tvb_reader h2{font-size:24px;color:#4fc3f7;margin:22px 0 10px;line-height:1.4}#__tvb_reader blockquote{border-left:4px solid #ffc83d;margin:12px 0;padding:6px 14px;color:#b9c8d8}#__tvb_reader pre{white-space:pre-wrap;background:#1a2836;padding:12px;border-radius:8px;font-size:17px}#__tvb_reader p{margin:0 0 16px}#__tvb_reader img{max-width:100%}</style>'
+                      + '<div style="max-width:860px;margin:0 auto">'
+                      + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">'
+                      + '<span style="color:#ffc83d;font-weight:bold;font-size:18px">阅读模式</span>'
+                      + '<a id="__tvb_reader_exit" href="javascript:void(0)" style="color:#10161e;background:#ffc83d;text-decoration:none;font-size:16px;padding:6px 14px;border-radius:10px">退出（返回键）</a>'
+                      + '</div>'
+                      + '<div style="font-size:28px;font-weight:bold;color:#ffc83d;line-height:1.4;margin-bottom:18px">' + escHtml(title || '阅读模式') + '</div>'
+                      + '<div style="font-size:22px;line-height:1.9;color:#e8eef5">' + html + '</div>'
+                      + '</div>';
+                    document.documentElement.appendChild(overlay);
+                    if (document.getElementById('__tvb_dark_css')) overlay.style.filter = 'invert(1) hue-rotate(180deg)';
+                    var ex = document.getElementById('__tvb_reader_exit');
+                    if (ex) ex.addEventListener('click', function (ev) { ev.preventDefault(); window.__tvbReader.off(); });
+                    overlay.focus();
+                    return count;
+                  } catch (e) { return 0; }
+                }
+              };
+            })();
+            """;
+
+    static String jsZoom(float f) {
+        return "(function(){try{var v=" + (f == 1f ? "''" : "'" + f + "'") + ";if(document.body)document.body.style.zoom=v;}catch(e){}})()";
+    }
 }

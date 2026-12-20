@@ -5,7 +5,7 @@ import android.net.Uri;
 
 import java.util.List;
 
-/** Builds the built-in start page (served with a base URL so tvb:// links can be intercepted). */
+/** Builds the built-in start page (Apple TV style) — served with a base URL so tvb:// links can be intercepted. */
 final class HomePage {
     private static final String[][] QUICK = {
             {"小禾细语", "https://learn.xiaohexiyu.com/"},
@@ -42,8 +42,8 @@ final class HomePage {
     }
 
     private static void action(StringBuilder b, String title, String cmd) {
-        b.append("<a class='tile act' href='").append(esc(cmd)).append("'>")
-         .append("<span class='t'>").append(esc(title)).append("</span></a>");
+        b.append("<a class='pill' href='").append(esc(cmd)).append("'>")
+         .append(esc(title)).append("</a>");
     }
 
     static String build(Context c) {
@@ -53,23 +53,30 @@ final class HomePage {
         b.append("<!doctype html><html><head><meta charset='utf-8'>")
          .append("<meta name='viewport' content='width=device-width,initial-scale=1'>")
          .append("<title>TVBrowser</title><style>")
-         .append("html,body{margin:0;padding:0;background:#0b1420;color:#e8eef5;font-family:sans-serif;}")
-         .append("body{padding:22px 26px 40px;}")
-         .append(".hero{display:flex;align-items:baseline;gap:16px;margin-bottom:6px;}")
-         .append(".hero h1{font-size:34px;margin:0;letter-spacing:1px;color:#4fc3f7;}")
-         .append(".hero .ver{font-size:14px;color:#9fb0c2;}")
-         .append(".tip{font-size:14px;color:#7d90a5;margin-bottom:4px;}")
-         .append("h2{font-size:20px;margin:22px 0 10px;color:#ffd633;}")
-         .append(".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;}")
-         .append("a.tile{display:block;background:#17283b;border:3px solid #24384d;border-radius:14px;padding:14px 16px;text-decoration:none;color:#fff;outline:none;}")
-         .append("a.tile:focus{border-color:#ffd633;background:#22405c;box-shadow:0 0 0 4px rgba(255,214,51,.35);}")
-         .append("a.tile .t{display:block;font-size:19px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}")
-         .append("a.tile .u{display:block;font-size:13px;color:#9fb0c2;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}")
-         .append("a.act{background:#1d3248;}")
-         .append(".empty{color:#7d90a5;font-size:15px;}")
+         .append("html,body{margin:0;padding:0;min-height:100%;}")
+         .append("body{background:radial-gradient(1200px 620px at 50% -12%, #1d1d24 0%, #0b0b0d 58%, #060607 100%);")
+         .append("color:#f5f5f7;font-family:-apple-system,'SF Pro Display','SF Pro Text','Helvetica Neue','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;")
+         .append("-webkit-font-smoothing:antialiased;padding:30px 36px 56px;}")
+         .append(".hero{display:flex;align-items:baseline;gap:16px;margin-bottom:8px;}")
+         .append(".hero h1{font-size:44px;font-weight:700;letter-spacing:-0.5px;margin:0;color:#f5f5f7;}")
+         .append(".hero .ver{font-size:15px;color:#98989f;font-weight:500;}")
+         .append(".tip{font-size:15px;color:#98989f;margin-bottom:6px;letter-spacing:0.2px;}")
+         .append("h2{font-size:15px;font-weight:600;letter-spacing:0.08em;margin:34px 0 14px;color:#98989f;text-transform:uppercase;}")
+         .append(".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:18px;}")
+         .append("a.tile{display:block;background:rgba(255,255,255,0.08);border-radius:20px;padding:20px 22px;text-decoration:none;color:#f5f5f7;outline:none;")
+         .append("transition:transform .18s cubic-bezier(.2,.8,.2,1), background .18s, box-shadow .18s;}")
+         .append("a.tile .t{display:block;font-size:22px;font-weight:600;letter-spacing:-0.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}")
+         .append("a.tile .u{display:block;font-size:13px;color:#98989f;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color .18s;}")
+         .append("a.tile:focus{transform:scale(1.07);background:#ffffff;color:#0b0b0d;box-shadow:0 18px 44px rgba(0,0,0,.6);}")
+         .append("a.tile:focus .u{color:rgba(11,11,13,.55);}")
+         .append(".pills{display:flex;flex-wrap:wrap;gap:14px;}")
+         .append("a.pill{display:inline-block;background:rgba(255,255,255,0.08);border-radius:999px;padding:12px 24px;text-decoration:none;color:#f5f5f7;font-size:17px;font-weight:500;outline:none;")
+         .append("transition:transform .18s cubic-bezier(.2,.8,.2,1), background .18s, color .18s, box-shadow .18s;}")
+         .append("a.pill:focus{transform:scale(1.07);background:#ffffff;color:#0b0b0d;box-shadow:0 14px 34px rgba(0,0,0,.55);}")
+         .append(".empty{color:#98989f;font-size:16px;background:rgba(255,255,255,0.05);border-radius:16px;padding:16px 20px;}")
          .append("</style></head><body>");
         b.append("<div class='hero'><h1>TVBrowser</h1><span class='ver'>v").append(esc(BuildConfig.VERSION_NAME)).append("</span></div>");
-        b.append("<div class='tip'>遥控器：方向键移动焦点 · 确定键打开 · 长按确定键切换鼠标模式 · 菜单键打开菜单</div>");
+        b.append("<div class='tip'>方向键移动焦点 · 确定键打开 · 长按确定键切换鼠标模式 · 菜单键打开菜单</div>");
 
         b.append("<h2>快捷入口</h2><div class='grid'>");
         for (String[] q : QUICK) tile(b, q[0], q[1]);
@@ -94,10 +101,11 @@ final class HomePage {
             b.append("</div>");
         }
 
-        b.append("<h2>工具</h2><div class='grid'>");
+        b.append("<h2>工具</h2><div class='pills'>");
         action(b, "地址栏 / 搜索", "tvb://panel/address");
         action(b, "书签管理", "tvb://panel/bookmarks");
         action(b, "历史记录", "tvb://panel/history");
+        action(b, "下载管理", "tvb://panel/downloads");
         action(b, "设置", "tvb://panel/settings");
         b.append("</div>");
 
