@@ -11,7 +11,6 @@ final class HomePage {
             {"小禾细语", "https://learn.xiaohexiyu.com/"},
             {"百度", "https://www.baidu.com/"},
             {"哔哩哔哩", "https://www.bilibili.com/"},
-            {"央视直播", "https://tv.cctv.com/live/"},
             {"必应", "https://www.bing.com/"},
             {"GitHub", "https://github.com/"}
     };
