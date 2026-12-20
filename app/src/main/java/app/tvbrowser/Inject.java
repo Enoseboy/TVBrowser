@@ -623,8 +623,16 @@ final class Inject {
                         var o = document.getElementById('__tvb_reader');
                         if (!o) return;
                         var k = ev.keyCode;
-                        if (k === 40 || k === 34) { o.scrollTop += o.clientHeight * 0.8; ev.preventDefault(); ev.stopPropagation(); }
-                        else if (k === 38 || k === 33) { o.scrollTop -= o.clientHeight * 0.8; ev.preventDefault(); ev.stopPropagation(); }
+                        var ex = document.getElementById('__tvb_reader_exit');
+                        if (k === 40 || k === 34) {
+                          if (document.activeElement === ex) { try { o.focus(); } catch (e) {} }
+                          o.scrollTop += o.clientHeight * 0.8;
+                          ev.preventDefault(); ev.stopPropagation();
+                        } else if (k === 38 || k === 33) {
+                          if (o.scrollTop <= 0 && ex) { try { ex.focus(); } catch (e) {} }
+                          else o.scrollTop -= o.clientHeight * 0.8;
+                          ev.preventDefault(); ev.stopPropagation();
+                        }
                       }, true);
                     }
                     overlay.focus();
