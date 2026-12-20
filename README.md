@@ -8,8 +8,8 @@
 
 - 输入面板字母键盘上新增「中/英」切换键（网页输入框默认中文拼音，地址栏默认英文输入、按「中/英」可切拼音搜中文，设置里可关）。
 - 按字母拼写（如 `nihao`）→ 候选条实时显示「你好 你号 你灏 …」，按 **↑** 进入候选条、左右选词、确定上屏；也可直接按「空格」上屏第一个候选。
-- 支持整词、短语、多音节组合、部分拼音（如 `n` / `nih` / `zhongg`）；多音字按主读音优先（`xian` → 先 县 现 线 显 仙 弦 献 西安 …）。
-- 内置离线字典（约 6500 常用字 + 20000 常用词，assets/pinyin.txt，随 APK 打包，无网络依赖），首次启动后台预加载。
+- 支持整词、短语、多音节组合、部分拼音（如 `n` / `nih` / `zhongg`）和**首字母简拼**（`nh` → 你好、`zg` → 中国、`wsm` → 为什么）；多音字按主读音优先（`xian` → 先 县 现 线 显 仙 弦 献 西安 …）。
+- 内置离线字典（约 6500 常用字 + 30000 常用词，assets/pinyin.txt，随 APK 打包，无网络依赖），首次启动后台预加载。
 - 「完成」会先上屏当前拼音再提交；候选条分页（‹ ›）。
 
 ### 2. 鼠标模式增强
@@ -104,6 +104,17 @@
 ```
 产物在 `app/build/outputs/apk/debug/app-debug.apk`。
 
+### 拼音字典与桌面测试
+
+- 字典：`app/src/main/assets/pinyin.txt`（6500 常用字 + 30000 常用词，按词频排序，带主读音标记与音节分隔）。
+- 重新生成：`python tools/gen_pinyin_dict.py app/src/main/assets/pinyin.txt 6500 30000`（依赖 `pip install pypinyin` 和同目录下的 `jieba_dict.txt`，脚本头部有下载地址）。
+- 桌面 JVM 冒烟测试（不需要 Android 设备）：
+  ```
+  javac -encoding UTF-8 -d /tmp/py app/src/main/java/app/tvbrowser/PinyinDict.java tools/PinyinDictTest.java
+  java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -cp /tmp/py app.tvbrowser.PinyinDictTest app/src/main/assets/pinyin.txt
+  ```
+  会打印 `nihao → 你好 你号 …`、`xian → 先 县 现 线 … 西安 …`、`zg → 中国 这个 …`、`wsm → 为什么` 等候选。
+
 ## 代码结构
 
 | 文件 | 作用 |
@@ -115,7 +126,8 @@
 | `HomePage.java` | 内置起始页 HTML（Apple TV 风格） |
 | `Prefs.java` | 设置 + 书签 + 历史 + 下载记录（SharedPreferences + JSON） |
 | `Ui.java` / `BrowserTab.java` | Apple TV 风格设计令牌 / 标签模型 |
-| `app/src/main/assets/pinyin.txt` | 离线拼音字典（6500 字 + 20000 词） |
+| `app/src/main/assets/pinyin.txt` | 离线拼音字典（6500 字 + 30000 词） |
+| `tools/` | 字典生成脚本与拼音引擎的桌面 JVM 冒烟测试 |
 
 ## 验证记录与下一步
 

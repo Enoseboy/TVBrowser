@@ -877,7 +877,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         String[][] items = {
-                {"地址栏", "鼠标模式", "刷新", "主页"},
+                {"地址栏", "鼠标", "刷新", "主页"},
                 {"后退", "前进", "收藏", "标签页"},
                 {"书签", "历史", "下载", "设置"},
                 {"阅读", "夜间", "放大", "缩小"},
@@ -943,6 +943,7 @@ public class MainActivity extends Activity {
             case "地址栏":
                 openAddressBar();
                 break;
+            case "鼠标":
             case "鼠标模式":
                 enterMouseMode();
                 break;

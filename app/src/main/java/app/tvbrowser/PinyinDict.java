@@ -35,6 +35,7 @@ final class PinyinDict {
 
     private final Map<String, List<Entry>> charMap = new HashMap<>();        // pinyin -> chars by frequency
     private final TreeMap<String, List<Entry>> phraseMap = new TreeMap<>(); // joined pinyin -> words by frequency
+    private final Map<String, List<Entry>> initialsMap = new HashMap<>();   // 首字母简拼 (nh -> 你好) -> words by frequency
     private final Set<String> syllables = new HashSet<>();
     private int maxSyllableLen = 1;
 
@@ -114,7 +115,31 @@ final class PinyinDict {
         for (List<Entry> l : d.charMap.values()) {
             l.sort((a, b) -> Integer.compare(a.rank, b.rank));
         }
+        // 简拼索引：每个词取各音节首字母（你好 ni hao -> nh）
+        for (List<Entry> l : d.phraseMap.values()) {
+            for (Entry e : l) {
+                String key = initialsOf(e.py);
+                if (key.length() < 2) continue;
+                List<Entry> il = d.initialsMap.get(key);
+                if (il == null) { il = new ArrayList<>(); d.initialsMap.put(key, il); }
+                il.add(e);
+            }
+        }
+        for (List<Entry> l : d.initialsMap.values()) {
+            l.sort((a, b) -> Integer.compare(a.rank, b.rank));
+        }
         return d;
+    }
+
+    private static String initialsOf(String py) {
+        StringBuilder sb = new StringBuilder();
+        boolean start = true;
+        for (int i = 0; i < py.length(); i++) {
+            char ch = py.charAt(i);
+            if (ch == ' ') { start = true; continue; }
+            if (start) { sb.append(ch); start = false; }
+        }
+        return sb.toString();
     }
 
     private static byte[] readAll(InputStream in) throws IOException {
@@ -163,6 +188,8 @@ final class PinyinDict {
                 }
             }
             addPrefixPhrases(set, comp, 16);
+            // 简拼：nh -> 你好、zg -> 中国、zgrm -> 中国人民
+            if (comp.length() >= 2) addTop(set, initialsMap.get(comp), 0, 16);
         }
 
         out.addAll(set);
