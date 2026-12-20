@@ -167,7 +167,7 @@ final class KeyPad extends LinearLayout {
         compView.setGravity(android.view.Gravity.CENTER_VERTICAL);
         compView.setPadding(Ui.dp(c, 12), 0, Ui.dp(c, 10), 0);
         LayoutParams clp = new LayoutParams(0, LayoutParams.MATCH_PARENT);
-        clp.weight = comp.isEmpty() ? 1f : 1.6f;
+        clp.weight = comp.isEmpty() ? 1f : 1.3f;
         candRow.addView(compView, clp);
 
         if (candidates.isEmpty()) {
@@ -182,11 +182,13 @@ final class KeyPad extends LinearLayout {
         }
 
         int total = candidates.size();
-        int pages = (total + CAND_PAGE_SIZE - 1) / CAND_PAGE_SIZE;
+        int wpx = getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels;
+        int perPage = Math.max(3, Math.min(CAND_PAGE_SIZE, (wpx - Ui.dp(c, 136)) / Ui.dp(c, 58)));
+        int pages = (total + perPage - 1) / perPage;
         if (candPage >= pages) candPage = pages - 1;
         if (candPage < 0) candPage = 0;
-        int start = candPage * CAND_PAGE_SIZE;
-        int end = Math.min(total, start + CAND_PAGE_SIZE);
+        int start = candPage * perPage;
+        int end = Math.min(total, start + perPage);
 
         if (pages > 1) addCandButton(c, "‹", -1);
         for (int i = start; i < end; i++) addCandButton(c, candidates.get(i), i);

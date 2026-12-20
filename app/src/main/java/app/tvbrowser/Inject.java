@@ -160,6 +160,7 @@ final class Inject {
               NS.hide = function () {
                 st.visible = false;
                 st.dragging = false;
+                st.nativeDrag = false;
                 st.drag = null;
                 var el = document.getElementById('__tvb_cursor');
                 if (el) el.style.display = 'none';
@@ -247,6 +248,10 @@ final class Inject {
                 st.x = nx;
                 st.y = ny;
                 render();
+                if (st.nativeDrag) {
+                  if (window.TVBHost && window.TVBHost.touch) window.TVBHost.touch(2, st.x, st.y, window.innerWidth, window.innerHeight);
+                  return;
+                }
                 if (st.dragging) dragMove(); else hover();
               };
 
@@ -265,6 +270,14 @@ final class Inject {
               NS.down = function () {
                 var hit = hitAt(st.x, st.y);
                 if (!hit.el) return false;
+                var nativeCtl = false;
+                try { nativeCtl = !!(hit.el.matches && hit.el.matches('input[type="range"],input[type="color"],select,video')); } catch (e) {}
+                if (hit.cross || nativeCtl) {
+                  // Native controls / cross-origin frames ignore synthetic events: drag with real touch.
+                  st.nativeDrag = true;
+                  if (window.TVBHost && window.TVBHost.touch) window.TVBHost.touch(0, st.x, st.y, window.innerWidth, window.innerHeight);
+                  return true;
+                }
                 st.dragging = true;
                 st.drag = hit;
                 fire(hit, 'pointerdown', { pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1 });
@@ -273,6 +286,11 @@ final class Inject {
                 return true;
               };
               NS.up = function () {
+                if (st.nativeDrag) {
+                  st.nativeDrag = false;
+                  if (window.TVBHost && window.TVBHost.touch) window.TVBHost.touch(1, st.x, st.y, window.innerWidth, window.innerHeight);
+                  return true;
+                }
                 var d = st.drag;
                 st.dragging = false;
                 st.drag = null;

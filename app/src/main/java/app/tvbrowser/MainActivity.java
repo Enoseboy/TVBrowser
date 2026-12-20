@@ -1675,6 +1675,12 @@ public class MainActivity extends Activity {
             ui.post(() -> realTap(x, y, vw, vh));
         }
 
+        /** Real touch drag for native controls (range sliders) and cross-origin iframes: phase 0=down, 1=up, 2=move. */
+        @JavascriptInterface
+        public void touch(final int phase, final float x, final float y, final float vw, final float vh) {
+            ui.post(() -> touchEvent(phase, x, y, vw, vh));
+        }
+
         @JavascriptInterface
         public void onReaderExit() {
             ui.post(() -> {
@@ -1682,6 +1688,26 @@ public class MainActivity extends Activity {
                 if (t != null) t.readerOn = false;
             });
         }
+    }
+
+    private long touchDownTime = 0;
+
+    private void touchEvent(int phase, float cssX, float cssY, float vw, float vh) {
+        WebView w = currentWeb();
+        if (w == null || vw <= 0 || vh <= 0) return;
+        float px = cssX / vw * w.getWidth();
+        float py = cssY / vh * w.getHeight();
+        long now = SystemClock.uptimeMillis();
+        try {
+            int action;
+            if (phase == 0) { touchDownTime = now; action = MotionEvent.ACTION_DOWN; }
+            else if (phase == 1) action = MotionEvent.ACTION_UP;
+            else action = MotionEvent.ACTION_MOVE;
+            MotionEvent ev = MotionEvent.obtain(touchDownTime, now, action, px, py, 0);
+            ev.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            w.dispatchTouchEvent(ev);
+            ev.recycle();
+        } catch (Exception ignored) {}
     }
 
     private void realTap(float cssX, float cssY, float vw, float vh) {

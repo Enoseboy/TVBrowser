@@ -14,7 +14,7 @@
 
 ### 2. 鼠标模式增强
 
-- **拖拽**：鼠标模式里长按确定键 = 按住鼠标（mousedown/pointerdown），方向键移动拖拽（mousemove with buttons=1），松开确定键 = 抬起（mouseup/pointerup）。可拖滑块、拖滚动条、拖地图/画布。
+- **拖拽**：鼠标模式里长按确定键 = 按住鼠标（mousedown/pointerdown），方向键移动拖拽，松开确定键 = 抬起。JS 拖拽处理器用合成事件；原生控件（`<input type=range>` / select / video）与跨域 iframe 自动改用真实触摸注入（MotionEvent DOWN/MOVE/UP），滑块能真拖。
 - **iframe / canvas 内点击**：同源 iframe 自动钻入内部文档取元素并派发事件；跨域 iframe 回退为原生真实触摸（MotionEvent 注入），同样能点中；canvas 元素正常收到 click。
 - **hover 菜单更可靠**：悬停时同时派发 pointer 事件（pointerover/enter/move）与 mouseover/mouseenter；移出时补发 mouseout/mouseleave/pointerout/pointerleave，悬停菜单能开也能关。
 - **指针速度**：设置 → 鼠标速度（慢 / 标准 / 快）。
