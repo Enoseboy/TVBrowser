@@ -1,0 +1,1368 @@
+package app.tvbrowser;
+
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.app.DownloadManager;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Message;
+import android.os.SystemClock;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
+import android.webkit.CookieManager;
+import android.webkit.PermissionRequest;
+import android.webkit.URLUtil;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.webkit.WebChromeClient.CustomViewCallback;
+import android.webkit.ValueCallback;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * TVBrowser — a remote-first WebView browser for Android TV.
+ * Everything is programmatic UI (no XML layouts) so the APK stays tiny.
+ */
+public class MainActivity extends Activity {
+
+    private static final int MODE_PAGE = 0;     // WebView has focus: D-pad moves DOM focus, OK clicks
+    private static final int MODE_MOUSE = 1;    // Virtual mouse pointer injected in the page
+    private static final int MODE_OVERLAY = 2;  // Menu / list panels / settings
+    private static final int MODE_ADDRESS = 3;  // Address bar + on-screen keyboard
+
+    private static final int REQ_FILE = 1001;
+
+    private FrameLayout root;
+    private FrameLayout webContainer;
+    private ProgressBar progress;
+    private TextView banner;
+    private FrameLayout.LayoutParams bannerLp;
+    private TextView mouseBadge;
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final List<BrowserTab> tabs = new ArrayList<>();
+    private int currentIndex = -1;
+    private int mode = MODE_PAGE;
+
+    private View overlayView;
+    private FrameLayout addressOverlay;
+    private EditText addrEdit;
+    private KeyPad keypad;
+
+    private View fullscreenView;
+    private CustomViewCallback fullscreenCallback;
+    private ValueCallback<Uri[]> fileCallback;
+
+    private boolean okHeld = false;
+    private boolean okLong = false;
+    private Runnable hideBannerTask;
+
+    // ------------------------------------------------------------------ lifecycle
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true);
+        buildUi();
+        immersive();
+        String start = intentUrl(getIntent());
+        if (start != null && !start.isEmpty()) {
+            newTab(start);
+        } else {
+            newTab(null);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String url = intentUrl(intent);
+        if (url == null || url.isEmpty()) return;
+        if (mode == MODE_ADDRESS) closeAddress();
+        else if (mode == MODE_OVERLAY) closeOverlay();
+        else if (mode == MODE_MOUSE) exitMouseMode();
+        openUrl(url);
+    }
+
+    private String intentUrl(Intent intent) {
+        if (intent == null) return null;
+        if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
+            return intent.getData().toString();
+        }
+        return intent.getStringExtra("url");
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        WebView w = currentWeb();
+        if (w != null) w.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        WebView w = currentWeb();
+        if (w != null) w.onResume();
+        immersive();
+    }
+
+    @Override
+    protected void onDestroy() {
+        for (BrowserTab t : tabs) {
+            try {
+                webContainer.removeView(t.web);
+                t.web.destroy();
+            } catch (Exception ignored) {}
+        }
+        tabs.clear();
+        super.onDestroy();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) immersive();
+    }
+
+    private void immersive() {
+        getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN, WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams attrs = getWindow().getAttributes();
+            attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(attrs);
+        }
+        View d = getWindow().getDecorView();
+        d.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+    }
+
+    // ------------------------------------------------------------------ UI skeleton
+
+    private void buildUi() {
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+
+        webContainer = new FrameLayout(this);
+        root.addView(webContainer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setMax(100);
+        progress.setVisibility(View.GONE);
+        progress.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.ACCENT));
+        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 4));
+        plp.gravity = Gravity.TOP;
+        root.addView(progress, plp);
+
+        banner = Ui.text(this, "", 17, Color.WHITE, false);
+        banner.setBackground(Ui.round(0xE6000000, 0, Ui.dp(this, 22)));
+        banner.setPadding(Ui.dp(this, 16), Ui.dp(this, 9), Ui.dp(this, 16), Ui.dp(this, 9));
+        banner.setVisibility(View.GONE);
+        bannerLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bannerLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        bannerLp.bottomMargin = Ui.dp(this, 46);
+        root.addView(banner, bannerLp);
+
+        mouseBadge = Ui.text(this, "鼠标模式：方向键移动 · 确定键点击 · 返回键退出", 16, Ui.ON_ACCENT, true);
+        mouseBadge.setBackground(Ui.round(0xF2FFC83D, 0, Ui.dp(this, 18)));
+        mouseBadge.setPadding(Ui.dp(this, 16), Ui.dp(this, 7), Ui.dp(this, 16), Ui.dp(this, 7));
+        mouseBadge.setVisibility(View.GONE);
+        FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.gravity = Gravity.TOP | Gravity.END;
+        mlp.topMargin = Ui.dp(this, 14);
+        mlp.rightMargin = Ui.dp(this, 18);
+        root.addView(mouseBadge, mlp);
+
+        setContentView(root);
+    }
+
+    private void showBanner(String text) {
+        if (banner == null) return;
+        banner.setText(text);
+        if (banner.getParent() != null) root.removeView(banner);
+        root.addView(banner, bannerLp);
+        banner.setVisibility(View.VISIBLE);
+        if (hideBannerTask != null) ui.removeCallbacks(hideBannerTask);
+        hideBannerTask = () -> { if (banner != null) banner.setVisibility(View.GONE); };
+        ui.postDelayed(hideBannerTask, 1900);
+    }
+
+    private void raiseBanner() {
+        if (banner != null && banner.getVisibility() == View.VISIBLE && banner.getParent() != null) {
+            root.removeView(banner);
+            root.addView(banner, bannerLp);
+        }
+    }
+
+    // ------------------------------------------------------------------ tabs & webviews
+
+    private BrowserTab current() {
+        return (currentIndex >= 0 && currentIndex < tabs.size()) ? tabs.get(currentIndex) : null;
+    }
+
+    private WebView currentWeb() {
+        BrowserTab t = current();
+        return t == null ? null : t.web;
+    }
+
+    private BrowserTab findTab(WebView w) {
+        for (BrowserTab t : tabs) if (t.web == w) return t;
+        return null;
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private WebView createWebView() {
+        WebView w = new WebView(this);
+        w.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        w.setBackgroundColor(Color.BLACK);
+        w.setFocusable(true);
+        w.setFocusableInTouchMode(true);
+        w.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        w.setVerticalScrollBarEnabled(false);
+        w.setHorizontalScrollBarEnabled(false);
+
+        WebSettings s = w.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setAllowFileAccess(true);
+        s.setAllowContentAccess(true);
+        s.setLoadsImagesAutomatically(true);
+        s.setLoadWithOverviewMode(true);
+        s.setUseWideViewPort(true);
+        s.setSupportZoom(true);
+        s.setBuiltInZoomControls(true);
+        s.setDisplayZoomControls(false);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
+        s.setSupportMultipleWindows(true);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        s.setDefaultTextEncodingName("utf-8");
+        s.setTextZoom(Prefs.zoom(this));
+        String ua = Prefs.userAgent(this);
+        if (ua != null) s.setUserAgentString(ua);
+        if (Build.VERSION.SDK_INT >= 33) s.setAlgorithmicDarkeningAllowed(false);
+
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        cm.setAcceptThirdPartyCookies(w, true);
+
+        w.setWebViewClient(new TvClient());
+        w.setWebChromeClient(new TvChrome());
+        w.setDownloadListener(this::onDownload);
+        if (Build.VERSION.SDK_INT >= 26) w.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        return w;
+    }
+
+    private BrowserTab newTab(String url) {
+        BrowserTab tab = new BrowserTab();
+        tab.web = createWebView();
+        tabs.add(tab);
+        selectTab(tabs.size() - 1);
+        if (url == null || url.isEmpty()) {
+            loadHome(tab);
+        } else {
+            tab.home = false;
+            tab.web.loadUrl(url);
+        }
+        return tab;
+    }
+
+    private void selectTab(int index) {
+        if (index < 0 || index >= tabs.size()) return;
+        webContainer.removeAllViews();
+        currentIndex = index;
+        BrowserTab t = tabs.get(index);
+        webContainer.addView(t.web);
+        t.web.requestFocus();
+    }
+
+    private void closeTab(int index) {
+        if (index < 0 || index >= tabs.size()) return;
+        BrowserTab t = tabs.remove(index);
+        try {
+            webContainer.removeView(t.web);
+            t.web.stopLoading();
+            t.web.destroy();
+        } catch (Exception ignored) {}
+        if (tabs.isEmpty()) {
+            currentIndex = -1;
+            newTab(null);
+            return;
+        }
+        if (index < currentIndex) currentIndex--;
+        if (currentIndex >= tabs.size()) currentIndex = tabs.size() - 1;
+        if (currentIndex < 0) currentIndex = 0;
+        selectTab(currentIndex);
+    }
+
+    private void loadHome(BrowserTab tab) {
+        if (tab == null) return;
+        tab.home = true;
+        tab.url = "";
+        tab.title = "TVBrowser";
+        tab.web.loadDataWithBaseURL(Prefs.HOME_BASE, HomePage.build(this), "text/html", "utf-8", null);
+    }
+
+    private void loadHome() {
+        loadHome(current());
+    }
+
+    private void openUrl(String url) {
+        WebView w = currentWeb();
+        if (w == null || url == null || url.isEmpty()) return;
+        w.loadUrl(url);
+        w.requestFocus();
+    }
+
+    // ------------------------------------------------------------------ WebViewClient
+
+    private class TvClient extends WebViewClient {
+
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, android.webkit.WebResourceRequest request) {
+            return handleUri(request.getUrl());
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public boolean shouldOverrideUrlLoading(WebView view, String url) {
+            return handleUri(Uri.parse(url));
+        }
+
+        @Override
+        public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+            BrowserTab tab = findTab(view);
+            if (tab == null) return;
+            if (url != null && !url.startsWith(Prefs.HOME_BASE)) {
+                tab.home = false;
+                tab.url = url;
+            }
+            if (view == currentWeb()) {
+                progress.setVisibility(View.VISIBLE);
+                progress.setProgress(5);
+            }
+        }
+
+        @Override
+        public void onPageFinished(WebView view, String url) {
+            BrowserTab tab = findTab(view);
+            if (tab == null) return;
+            if (url != null && !url.startsWith(Prefs.HOME_BASE)) {
+                tab.home = false;
+                tab.url = url;
+            }
+            if (!tab.home) Prefs.addHistory(MainActivity.this, tab.title, tab.url);
+            view.evaluateJavascript(Inject.JS_FOCUS, null);
+            view.evaluateJavascript(Inject.JS_MOUSE, null);
+            if (view == currentWeb()) {
+                progress.setVisibility(View.GONE);
+                if (mode == MODE_MOUSE) {
+                    view.evaluateJavascript("window.__tvb && window.__tvb.show()", null);
+                }
+            }
+        }
+
+        @Override
+        public void onReceivedError(WebView view, android.webkit.WebResourceRequest request,
+                                    android.webkit.WebResourceError error) {
+            if (request != null && request.isForMainFrame()) {
+                showErrorPage(view, String.valueOf(request.getUrl()), String.valueOf(error.getDescription()));
+            }
+        }
+
+        @Override
+        public void onReceivedSslError(WebView view, android.webkit.SslErrorHandler handler,
+                                       android.net.http.SslError error) {
+            handler.cancel();
+            showBanner("证书错误，已取消打开该网页");
+        }
+    }
+
+    private void showErrorPage(WebView view, String url, String desc) {
+        BrowserTab tab = findTab(view);
+        if (tab == null || tab.home) return;
+        String html = "<!doctype html><html><head><meta charset='utf-8'>"
+                + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                + "<style>body{background:#0b1420;color:#e8eef5;font-family:sans-serif;padding:40px;}"
+                + "h1{color:#ffd633;font-size:28px;}"
+                + "a{display:inline-block;margin-top:20px;background:#17283b;border:3px solid #ffd633;"
+                + "color:#fff;padding:14px 22px;border-radius:12px;text-decoration:none;font-size:20px;}"
+                + "a:focus{background:#22405c;}</style></head><body>"
+                + "<h1>网页无法打开</h1>"
+                + "<p style='font-size:18px;color:#9fb0c2'>" + HomePage.esc(desc) + "</p>"
+                + "<p style='font-size:16px;word-break:break-all;color:#7d90a5'>" + HomePage.esc(url) + "</p>"
+                + "<a href='tvb://action/reload?u=" + Uri.encode(url) + "'>重新加载</a>"
+                + "</body></html>";
+        view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
+    }
+
+    // ------------------------------------------------------------------ WebChromeClient
+
+    private class TvChrome extends WebChromeClient {
+
+        @Override
+        public void onProgressChanged(WebView view, int newProgress) {
+            if (view != currentWeb()) return;
+            progress.setProgress(newProgress);
+            progress.setVisibility(newProgress >= 100 ? View.GONE : View.VISIBLE);
+        }
+
+        @Override
+        public void onReceivedTitle(WebView view, String title) {
+            BrowserTab tab = findTab(view);
+            if (tab != null && title != null) tab.title = title;
+        }
+
+        @Override
+        public void onShowCustomView(View view, CustomViewCallback callback) {
+            if (fullscreenView != null) {
+                callback.onCustomViewHidden();
+                return;
+            }
+            fullscreenView = view;
+            fullscreenCallback = callback;
+            root.addView(view, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            immersive();
+        }
+
+        @Override
+        public void onHideCustomView() {
+            removeFullscreenView();
+        }
+
+        @Override
+        public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+            WebView popup = createWebView();
+            BrowserTab tab = new BrowserTab();
+            tab.web = popup;
+            tab.home = false;
+            tabs.add(tab);
+            WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+            transport.setWebView(popup);
+            resultMsg.sendToTarget();
+            selectTab(tabs.size() - 1);
+            return true;
+        }
+
+        @Override
+        public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> callback,
+                                         FileChooserParams params) {
+            if (fileCallback != null) {
+                fileCallback.onReceiveValue(null);
+                fileCallback = null;
+            }
+            fileCallback = callback;
+            try {
+                startActivityForResult(params.createIntent(), REQ_FILE);
+                return true;
+            } catch (Exception e) {
+                fileCallback = null;
+                showBanner("无法打开文件选择器");
+                return false;
+            }
+        }
+
+        @Override
+        public void onPermissionRequest(PermissionRequest request) {
+            try { request.deny(); } catch (Exception ignored) {}
+        }
+    }
+
+    private void hideFullscreen() {
+        CustomViewCallback cb = fullscreenCallback;
+        fullscreenCallback = null;
+        if (cb != null) {
+            try { cb.onCustomViewHidden(); } catch (Exception ignored) {}
+        }
+        removeFullscreenView();
+    }
+
+    private void removeFullscreenView() {
+        if (fullscreenView != null) {
+            try { root.removeView(fullscreenView); } catch (Exception ignored) {}
+            fullscreenView = null;
+        }
+        fullscreenCallback = null;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (mode == MODE_PAGE) {
+            WebView w = currentWeb();
+            if (w != null) w.requestFocus();
+        }
+    }
+
+    // ------------------------------------------------------------------ downloads / file chooser
+
+    private void onDownload(String url, String userAgent, String contentDisposition, String mimetype, long contentLength) {
+        if (url == null || url.startsWith("blob:") || url.startsWith("data:")) {
+            showBanner("暂不支持下载这种链接");
+            return;
+        }
+        try {
+            String name = URLUtil.guessFileName(url, contentDisposition, mimetype);
+            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+            if (mimetype != null) req.setMimeType(mimetype);
+            String cookie = CookieManager.getInstance().getCookie(url);
+            if (cookie != null) req.addRequestHeader("Cookie", cookie);
+            if (userAgent != null) req.addRequestHeader("User-Agent", userAgent);
+            req.setTitle(name);
+            req.setDescription("TVBrowser 下载");
+            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            req.setDestinationInExternalFilesDir(MainActivity.this, Environment.DIRECTORY_DOWNLOADS, name);
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            if (dm != null) {
+                dm.enqueue(req);
+                showBanner("开始下载：" + name);
+            }
+        } catch (Exception e) {
+            showBanner("下载失败：" + e.getMessage());
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_FILE) {
+            if (fileCallback == null) return;
+            Uri[] result = null;
+            if (resultCode == RESULT_OK && data != null) {
+                if (data.getData() != null) {
+                    result = new Uri[]{ data.getData() };
+                } else if (data.getClipData() != null) {
+                    int n = data.getClipData().getItemCount();
+                    result = new Uri[n];
+                    for (int i = 0; i < n; i++) result[i] = data.getClipData().getItemAt(i).getUri();
+                }
+            }
+            fileCallback.onReceiveValue(result);
+            fileCallback = null;
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    // ------------------------------------------------------------------ URL handling
+
+    /** @return true when we consumed the URI (shouldOverrideUrlLoading result). */
+    private boolean handleUri(Uri uri) {
+        if (uri == null) return false;
+        String scheme = uri.getScheme();
+        if (scheme == null) return false;
+        scheme = scheme.toLowerCase();
+        if (scheme.equals("http") || scheme.equals("https") || scheme.equals("about")
+                || scheme.equals("data") || scheme.equals("javascript") || scheme.equals("blob")) {
+            return false;
+        }
+        if (scheme.equals("tvb")) {
+            handleTvb(uri);
+            return true;
+        }
+        if (scheme.equals("intent")) {
+            try {
+                Intent i = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME);
+                i.addCategory(Intent.CATEGORY_BROWSABLE);
+                i.setComponent(null);
+                i.setSelector(null);
+                startActivity(i);
+            } catch (Exception e) {
+                showBanner("没有能打开此链接的应用");
+            }
+            return true;
+        }
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, uri);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            showBanner("无法打开此类链接：" + scheme);
+        }
+        return true;
+    }
+
+    private void handleTvb(Uri uri) {
+        final String host = uri.getHost() == null ? "" : uri.getHost();
+        final String path = uri.getPath() == null ? "" : uri.getPath();
+        final String u = uri.getQueryParameter("u");
+        ui.post(() -> {
+            if (host.equals("panel")) {
+                if (path.endsWith("address")) openAddressBar();
+                else if (path.endsWith("bookmarks")) showBookmarksPanel();
+                else if (path.endsWith("history")) showHistoryPanel();
+                else if (path.endsWith("settings")) showSettingsPanel();
+                else if (path.endsWith("tabs")) showTabsPanel();
+            } else if (host.equals("action")) {
+                if (path.endsWith("reload")) {
+                    WebView w = currentWeb();
+                    if (w != null) {
+                        if (u != null && !u.isEmpty()) w.loadUrl(u);
+                        else w.reload();
+                    }
+                } else if (path.endsWith("home")) {
+                    loadHome();
+                }
+            } else if (host.equals("open")) {
+                if (u != null && !u.isEmpty()) openUrl(u);
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ key handling
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        final int kc = e.getKeyCode();
+        final boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        final boolean up = e.getAction() == KeyEvent.ACTION_UP;
+
+        if (mode == MODE_ADDRESS) {
+            if (up && kc == KeyEvent.KEYCODE_BACK) {
+                closeAddress();
+                return true;
+            }
+            return super.dispatchKeyEvent(e);
+        }
+
+        if (mode == MODE_OVERLAY) {
+            if (up && kc == KeyEvent.KEYCODE_BACK) {
+                closeOverlay();
+                return true;
+            }
+            return super.dispatchKeyEvent(e);
+        }
+
+        if (fullscreenView != null) {
+            if (up && kc == KeyEvent.KEYCODE_BACK) {
+                hideFullscreen();
+                return true;
+            }
+            return super.dispatchKeyEvent(e);
+        }
+
+        if (mode == MODE_MOUSE) {
+            switch (kc) {
+                case KeyEvent.KEYCODE_DPAD_LEFT:  mouseMove(-1, 0, e); return true;
+                case KeyEvent.KEYCODE_DPAD_RIGHT: mouseMove(1, 0, e); return true;
+                case KeyEvent.KEYCODE_DPAD_UP:    mouseMove(0, -1, e); return true;
+                case KeyEvent.KEYCODE_DPAD_DOWN:  mouseMove(0, 1, e); return true;
+                case KeyEvent.KEYCODE_DPAD_CENTER:
+                case KeyEvent.KEYCODE_ENTER:
+                case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                    if (down && e.getRepeatCount() == 0) mouseClick();
+                    return true;
+                case KeyEvent.KEYCODE_BACK:
+                    if (up) exitMouseMode();
+                    return true;
+                case KeyEvent.KEYCODE_MENU:
+                    if (up) { exitMouseMode(); openMenu(); }
+                    return true;
+                default:
+                    return super.dispatchKeyEvent(e);
+            }
+        }
+
+        // MODE_PAGE
+        if (kc == KeyEvent.KEYCODE_MENU) {
+            if (down) openMenu();
+            return true;
+        }
+        if (kc == KeyEvent.KEYCODE_SEARCH) {
+            if (down) openAddressBar();
+            return true;
+        }
+        if (kc == KeyEvent.KEYCODE_BACK) {
+            if (down) handleBack();
+            return true;
+        }
+        if (kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER || kc == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            WebView w = currentWeb();
+            if (w != null && w.hasFocus()) {
+                if (down) {
+                    if (e.getRepeatCount() == 0) {
+                        okHeld = true;
+                        okLong = false;
+                    } else if (okHeld) {
+                        okLong = true;
+                    }
+                    return true;
+                } else {
+                    boolean wasLong = okLong;
+                    boolean wasHeld = okHeld;
+                    okHeld = false;
+                    okLong = false;
+                    if (wasLong) enterMouseMode();
+                    else if (wasHeld) replayCenter(w, kc);
+                    return true;
+                }
+            }
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    private void replayCenter(WebView w, int keyCode) {
+        long t = SystemClock.uptimeMillis();
+        w.dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, keyCode, 0));
+        w.dispatchKeyEvent(new KeyEvent(t, t + 20, KeyEvent.ACTION_UP, keyCode, 0));
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (fullscreenView != null) { hideFullscreen(); return; }
+        if (mode == MODE_ADDRESS) { closeAddress(); return; }
+        if (mode == MODE_OVERLAY) { closeOverlay(); return; }
+        if (mode == MODE_MOUSE) { exitMouseMode(); return; }
+        handleBack();
+    }
+
+    private void handleBack() {
+        WebView w = currentWeb();
+        BrowserTab t = current();
+        if (w == null || t == null) { finish(); return; }
+        if (w.canGoBack()) { w.goBack(); return; }
+        if (!t.home) { loadHome(t); return; }
+        finish();
+    }
+
+    // ------------------------------------------------------------------ overlays
+
+    private void removeOverlayView() {
+        if (overlayView != null) {
+            try { root.removeView(overlayView); } catch (Exception ignored) {}
+            overlayView = null;
+        }
+    }
+
+    private void closeOverlay() {
+        removeOverlayView();
+        if (mode == MODE_OVERLAY) mode = MODE_PAGE;
+        WebView w = currentWeb();
+        if (w != null && mode == MODE_PAGE) w.requestFocus();
+    }
+
+    private void openMenu() {
+        if (mode != MODE_PAGE) return;
+        if (fullscreenView != null) return;
+        removeOverlayView();
+        mode = MODE_OVERLAY;
+
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(0xF20A121B);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER);
+        int pad = Ui.dp(this, 22);
+        col.setPadding(pad, pad, pad, pad);
+
+        TextView title = Ui.text(this, "菜单", 26, Ui.ACCENT, true);
+        title.setGravity(Gravity.CENTER);
+        col.addView(title, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        String[][] items = {
+                {"地址栏", "鼠标模式", "刷新", "主页"},
+                {"后退", "前进", "收藏", "标签页"},
+                {"书签", "历史", "设置", "退出"}
+        };
+        Button first = null;
+        int gap = Ui.dp(this, 8);
+        for (String[] rowItems : items) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 54));
+            rlp.topMargin = gap;
+            row.setLayoutParams(rlp);
+            for (String label : rowItems) {
+                final String action = label;
+                Button b = Ui.button(this, label, 19);
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                blp.leftMargin = Ui.dp(this, 5);
+                blp.rightMargin = Ui.dp(this, 5);
+                b.setOnClickListener(v -> {
+                    closeOverlay();
+                    onMenuAction(action);
+                });
+                row.addView(b, blp);
+                if (first == null) first = b;
+            }
+            col.addView(row);
+        }
+
+        TextView hint = Ui.text(this, "方向键选择 · 确定执行 · 返回键关闭", 14, Ui.MUTED, false);
+        hint.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.topMargin = Ui.dp(this, 14);
+        col.addView(hint, hlp);
+
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        int hm = (int) (getResources().getDisplayMetrics().widthPixels * 0.07);
+        clp.leftMargin = hm;
+        clp.rightMargin = hm;
+        overlay.addView(col, clp);
+        root.addView(overlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        overlayView = overlay;
+        raiseBanner();
+        final Button ff = first;
+        overlay.post(() -> { if (ff != null) ff.requestFocus(); });
+    }
+
+    private void onMenuAction(String label) {
+        switch (label) {
+            case "地址栏":
+                openAddressBar();
+                break;
+            case "鼠标模式":
+                enterMouseMode();
+                break;
+            case "刷新":
+                if (current() != null && current().home) loadHome();
+                else if (currentWeb() != null) currentWeb().reload();
+                break;
+            case "主页":
+                loadHome();
+                break;
+            case "后退": {
+                WebView w = currentWeb();
+                if (w != null && w.canGoBack()) w.goBack();
+                else showBanner("没有上一页");
+                break;
+            }
+            case "前进": {
+                WebView w = currentWeb();
+                if (w != null && w.canGoForward()) w.goForward();
+                else showBanner("没有下一页");
+                break;
+            }
+            case "收藏":
+                toggleBookmark();
+                break;
+            case "标签页":
+                showTabsPanel();
+                break;
+            case "书签":
+                showBookmarksPanel();
+                break;
+            case "历史":
+                showHistoryPanel();
+                break;
+            case "设置":
+                showSettingsPanel();
+                break;
+            case "退出":
+                finish();
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void toggleBookmark() {
+        BrowserTab t = current();
+        if (t == null || t.url.isEmpty()
+                || !(t.url.startsWith("http://") || t.url.startsWith("https://"))) {
+            showBanner("当前页面不能收藏");
+            return;
+        }
+        String name = (t.title == null || t.title.trim().isEmpty()) ? HomePage.hostOf(t.url) : t.title.trim();
+        if (Prefs.isBookmarked(this, t.url)) {
+            Prefs.removeBookmark(this, t.url);
+            showBanner("已取消收藏");
+        } else {
+            Prefs.addBookmark(this, name, t.url);
+            showBanner("已收藏：" + name);
+        }
+    }
+
+    // ------------------------------------------------------------------ list panels
+
+    private interface PanelFill { void fill(LinearLayout list); }
+
+    private void showPanel(String title, PanelFill fill) {
+        removeOverlayView();
+        mode = MODE_OVERLAY;
+
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(0xFF0B1420);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        int pad = Ui.dp(this, 26);
+        col.setPadding(pad, pad, pad, pad);
+
+        TextView tv = Ui.text(this, title, 26, Ui.ACCENT, true);
+        col.addView(tv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ScrollView sc = new ScrollView(this);
+        sc.setFocusable(false);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        fill.fill(list);
+        sc.addView(list);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        slp.topMargin = Ui.dp(this, 12);
+        col.addView(sc, slp);
+
+        TextView hint = Ui.text(this, "方向键选择 · 确定执行 · 返回键关闭", 14, Ui.MUTED, false);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.topMargin = Ui.dp(this, 10);
+        col.addView(hint, hlp);
+
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        int hm = (int) (getResources().getDisplayMetrics().widthPixels * 0.07);
+        clp.leftMargin = hm;
+        clp.rightMargin = hm;
+        clp.topMargin = Ui.dp(this, 18);
+        clp.bottomMargin = Ui.dp(this, 8);
+        overlay.addView(col, clp);
+
+        root.addView(overlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        overlayView = overlay;
+        raiseBanner();
+
+        list.post(() -> {
+            View f = findFirstFocusable(list);
+            if (f != null) f.requestFocus();
+        });
+    }
+
+    private View findFirstFocusable(ViewGroup g) {
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View c = g.getChildAt(i);
+            if (c.isFocusable()) return c;
+            if (c instanceof ViewGroup) {
+                View r = findFirstFocusable((ViewGroup) c);
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
+    private Button listButton(String text, View.OnClickListener click) {
+        Button b = Ui.button(this, text, 18);
+        b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        b.setPadding(Ui.dp(this, 18), 0, Ui.dp(this, 18), 0);
+        b.setMaxLines(2);
+        b.setEllipsize(TextUtils.TruncateAt.END);
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    private void addRow(LinearLayout list, View main, View extra) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 56));
+        rlp.topMargin = Ui.dp(this, 8);
+        row.setLayoutParams(rlp);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        row.addView(main, mlp);
+        if (extra != null) {
+            LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                    Ui.dp(this, 100), ViewGroup.LayoutParams.MATCH_PARENT);
+            elp.leftMargin = Ui.dp(this, 8);
+            row.addView(extra, elp);
+        }
+        list.addView(row);
+    }
+
+    private void addEmptyText(LinearLayout list, String text) {
+        TextView tv = Ui.text(this, text, 16, Ui.MUTED, false);
+        tv.setPadding(Ui.dp(this, 6), Ui.dp(this, 16), 0, 0);
+        list.addView(tv);
+    }
+
+    private String shortLabel(String title, String url) {
+        if (title != null && !title.trim().isEmpty()) return title.trim();
+        return HomePage.hostOf(url);
+    }
+
+    private void showTabsPanel() {
+        showPanel("标签页（" + tabs.size() + "）", list -> {
+            Button add = listButton("＋ 新建标签页", v -> {
+                removeOverlayView();
+                mode = MODE_PAGE;
+                newTab(null);
+            });
+            addRow(list, add, null);
+            for (int i = 0; i < tabs.size(); i++) {
+                final int idx = i;
+                BrowserTab t = tabs.get(i);
+                String name = t.home ? "起始页" : (t.title == null || t.title.trim().isEmpty()
+                        ? HomePage.hostOf(t.url) : t.title.trim());
+                String label = (i == currentIndex ? "● " : "○ ") + (i + 1) + ". " + name;
+                Button open = listButton(label, v -> {
+                    removeOverlayView();
+                    mode = MODE_PAGE;
+                    selectTab(idx);
+                });
+                Button close = listButton("关闭", v -> {
+                    closeTab(idx);
+                    showTabsPanel();
+                });
+                addRow(list, open, close);
+            }
+        });
+    }
+
+    private void showBookmarksPanel() {
+        List<Prefs.Entry> bm = Prefs.bookmarks(this);
+        showPanel("书签", list -> {
+            BrowserTab ct = current();
+            final boolean canAdd = ct != null && !ct.home
+                    && (ct.url.startsWith("http://") || ct.url.startsWith("https://"));
+            String addLabel = canAdd ? "＋ 收藏当前页：" + shortLabel(ct.title, ct.url) : "＋ 收藏当前页（当前没有可收藏的网页）";
+            Button add = listButton(addLabel, v -> {
+                if (!canAdd) { showBanner("当前页面不能收藏"); return; }
+                if (!Prefs.isBookmarked(this, ct.url)) Prefs.addBookmark(this, shortLabel(ct.title, ct.url), ct.url);
+                showBanner("已收藏：" + shortLabel(ct.title, ct.url));
+                showBookmarksPanel();
+            });
+            addRow(list, add, null);
+            if (bm.isEmpty()) {
+                addEmptyText(list, "还没有收藏。浏览网页时按「菜单」→「收藏」即可添加。");
+            }
+            for (Prefs.Entry e : bm) {
+                Button open = listButton(shortLabel(e.title, e.url) + "  ·  " + HomePage.hostOf(e.url), v -> {
+                    removeOverlayView();
+                    mode = MODE_PAGE;
+                    openUrl(e.url);
+                });
+                Button del = listButton("删除", v -> {
+                    Prefs.removeBookmark(MainActivity.this, e.url);
+                    showBanner("已删除书签");
+                    showBookmarksPanel();
+                });
+                addRow(list, open, del);
+            }
+        });
+    }
+
+    private void showHistoryPanel() {
+        List<Prefs.Entry> hist = Prefs.history(this);
+        showPanel("历史记录", list -> {
+            Button clear = listButton("清空历史记录", v -> {
+                Prefs.clearHistory(MainActivity.this);
+                showBanner("历史记录已清空");
+                showHistoryPanel();
+            });
+            addRow(list, clear, null);
+            if (hist.isEmpty()) {
+                addEmptyText(list, "暂无历史记录。");
+            }
+            for (Prefs.Entry e : hist) {
+                Button open = listButton(shortLabel(e.title, e.url) + "  ·  " + HomePage.hostOf(e.url), v -> {
+                    removeOverlayView();
+                    mode = MODE_PAGE;
+                    openUrl(e.url);
+                });
+                addRow(list, open, null);
+            }
+        });
+    }
+
+    private void applySettingsToTabs() {
+        String ua = Prefs.userAgent(this);
+        int zoom = Prefs.zoom(this);
+        for (BrowserTab t : tabs) {
+            WebSettings s = t.web.getSettings();
+            s.setUserAgentString(ua);
+            s.setTextZoom(zoom);
+        }
+    }
+
+    private void showSettingsPanel() {
+        showPanel("设置", list -> {
+            Button se = listButton("搜索引擎：" + Prefs.SEARCH_NAMES[Prefs.searchEngine(this)], v -> {
+                int next = (Prefs.searchEngine(this) + 1) % Prefs.SEARCH_NAMES.length;
+                Prefs.setSearchEngine(this, next);
+                showSettingsPanel();
+                showBanner("搜索引擎：" + Prefs.SEARCH_NAMES[next]);
+            });
+            addRow(list, se, null);
+
+            Button ua = listButton("浏览器标识（User-Agent）：" + Prefs.UA_NAMES[Prefs.uaMode(this)], v -> {
+                int next = (Prefs.uaMode(this) + 1) % Prefs.UA_NAMES.length;
+                Prefs.setUaMode(this, next);
+                applySettingsToTabs();
+                BrowserTab ct = current();
+                if (ct != null && !ct.home) ct.web.reload();
+                showSettingsPanel();
+                showBanner("浏览器标识：" + Prefs.UA_NAMES[next]);
+            });
+            addRow(list, ua, null);
+
+            Button zoom = listButton("字体大小：" + Prefs.zoom(this) + "%", v -> {
+                int cur = Prefs.zoom(this);
+                int idx = 0;
+                for (int i = 0; i < Prefs.ZOOMS.length; i++) if (Prefs.ZOOMS[i] == cur) idx = i;
+                int next = Prefs.ZOOMS[(idx + 1) % Prefs.ZOOMS.length];
+                Prefs.setZoom(this, next);
+                applySettingsToTabs();
+                showSettingsPanel();
+                showBanner("字体大小：" + next + "%");
+            });
+            addRow(list, zoom, null);
+
+            Button clear = listButton("清除 Cookie 与缓存", v -> {
+                CookieManager cm = CookieManager.getInstance();
+                cm.removeAllCookies(null);
+                cm.flush();
+                for (BrowserTab t : tabs) {
+                    t.web.clearCache(true);
+                    t.web.clearHistory();
+                }
+                showBanner("已清除 Cookie 与缓存");
+            });
+            addRow(list, clear, null);
+
+            Button about = listButton("关于 TVBrowser v" + BuildConfig.VERSION_NAME, v ->
+                    showBanner("TVBrowser：为电视遥控器设计的浏览器"));
+            addRow(list, about, null);
+        });
+    }
+
+    // ------------------------------------------------------------------ address bar + keypad
+
+    private void openAddressBar() {
+        if (mode == MODE_ADDRESS) return;
+        removeOverlayView();
+        mode = MODE_ADDRESS;
+
+        addressOverlay = new FrameLayout(this);
+        addressOverlay.setBackgroundColor(Ui.BG);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        int pad = Ui.dp(this, 26);
+        col.setPadding(pad, pad, pad, pad);
+
+        TextView label = Ui.text(this, "地址或搜索", 22, Ui.ACCENT, true);
+        col.addView(label);
+
+        addrEdit = new EditText(this);
+        addrEdit.setSingleLine(true);
+        addrEdit.setTextSize(21);
+        addrEdit.setTextColor(Ui.TEXT);
+        addrEdit.setHintTextColor(0xFF6C8098);
+        addrEdit.setHint("输入网址或搜索内容");
+        addrEdit.setBackground(Ui.inputBg(this));
+        addrEdit.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 16), Ui.dp(this, 10));
+        addrEdit.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                | InputType.TYPE_TEXT_VARIATION_URI);
+        addrEdit.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        addrEdit.setShowSoftInputOnFocus(false);
+
+        BrowserTab ct = current();
+        if (ct != null && !ct.home && !ct.url.isEmpty()) {
+            addrEdit.setText(ct.url);
+            addrEdit.selectAll();
+        }
+
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 54));
+        elp.topMargin = Ui.dp(this, 10);
+        col.addView(addrEdit, elp);
+
+        keypad = new KeyPad(this);
+        LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        klp.topMargin = Ui.dp(this, 14);
+        col.addView(keypad, klp);
+
+        TextView hint = Ui.text(this, "输入网址或关键词 · 确定键=转到 · 按↓进入键盘 · 返回键=关闭", 14, Ui.MUTED, false);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.topMargin = Ui.dp(this, 12);
+        col.addView(hint, hlp);
+
+        addrEdit.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    keypad.requestFocus();
+                    return true;
+                }
+                if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+                        || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                    submitAddress();
+                    return true;
+                }
+            }
+            return false;
+        });
+
+        keypad.setOnUpTop(() -> {
+            if (addrEdit != null) addrEdit.requestFocus();
+        });
+        keypad.setListener(token -> {
+            if (addrEdit == null) return;
+            switch (token) {
+                case "空格":
+                    insertAtCursor(" ");
+                    break;
+                case "删除":
+                    deleteBeforeCursor();
+                    break;
+                case "清空":
+                    addrEdit.setText("");
+                    break;
+                case "转到":
+                    submitAddress();
+                    break;
+                case "输入法": {
+                    addrEdit.setShowSoftInputOnFocus(true);
+                    addrEdit.requestFocus();
+                    InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showSoftInput(addrEdit, InputMethodManager.SHOW_IMPLICIT);
+                    break;
+                }
+                default:
+                    insertAtCursor(token);
+                    break;
+            }
+        });
+
+        addressOverlay.addView(col);
+        root.addView(addressOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        addressOverlay.post(() -> { if (addrEdit != null) addrEdit.requestFocus(); });
+    }
+
+    private void insertAtCursor(String s) {
+        if (addrEdit == null) return;
+        Editable ed = addrEdit.getText();
+        if (ed == null) return;
+        int a = Math.max(0, Math.min(addrEdit.getSelectionStart(), ed.length()));
+        int b = Math.max(0, Math.min(addrEdit.getSelectionEnd(), ed.length()));
+        if (a > b) { int t = a; a = b; b = t; }
+        ed.replace(a, b, s);
+    }
+
+    private void deleteBeforeCursor() {
+        if (addrEdit == null) return;
+        Editable ed = addrEdit.getText();
+        if (ed == null) return;
+        int a = addrEdit.getSelectionStart();
+        int b = addrEdit.getSelectionEnd();
+        if (a < 0) a = 0;
+        if (b < 0) b = 0;
+        if (a > ed.length()) a = ed.length();
+        if (b > ed.length()) b = ed.length();
+        if (a != b) {
+            ed.delete(Math.min(a, b), Math.max(a, b));
+        } else if (a > 0) {
+            ed.delete(a - 1, a);
+        }
+    }
+
+    private void submitAddress() {
+        if (addrEdit == null) return;
+        String raw = addrEdit.getText() == null ? "" : addrEdit.getText().toString();
+        String url = Prefs.toUrlOrSearch(this, raw);
+        if (url.isEmpty()) return;
+        closeAddress();
+        openUrl(url);
+    }
+
+    private void closeAddress() {
+        hideIme();
+        if (addressOverlay != null) {
+            try { root.removeView(addressOverlay); } catch (Exception ignored) {}
+            addressOverlay = null;
+        }
+        addrEdit = null;
+        keypad = null;
+        if (mode == MODE_ADDRESS) mode = MODE_PAGE;
+        WebView w = currentWeb();
+        if (w != null) w.requestFocus();
+    }
+
+    private void hideIme() {
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            View f = getCurrentFocus();
+            if (imm != null && f != null) imm.hideSoftInputFromWindow(f.getWindowToken(), 0);
+        } catch (Exception ignored) {}
+    }
+
+    // ------------------------------------------------------------------ virtual mouse mode
+
+    private void enterMouseMode() {
+        if (fullscreenView != null) return;
+        mode = MODE_MOUSE;
+        mouseBadge.setVisibility(View.VISIBLE);
+        WebView w = currentWeb();
+        if (w != null) {
+            w.evaluateJavascript(Inject.JS_MOUSE, null);
+            w.evaluateJavascript("window.__tvb && window.__tvb.show()", null);
+        }
+        showBanner("鼠标模式：方向键移动 · 确定键点击 · 返回键退出");
+    }
+
+    private void exitMouseMode() {
+        if (mode != MODE_MOUSE) return;
+        mode = MODE_PAGE;
+        mouseBadge.setVisibility(View.GONE);
+        WebView w = currentWeb();
+        if (w != null) {
+            w.evaluateJavascript("window.__tvb && window.__tvb.hide()", null);
+            w.requestFocus();
+        }
+        showBanner("已退出鼠标模式");
+    }
+
+    private void mouseMove(int dx, int dy, KeyEvent e) {
+        if (e.getAction() != KeyEvent.ACTION_DOWN) return;
+        WebView w = currentWeb();
+        if (w == null) return;
+        int rep = e.getRepeatCount();
+        w.evaluateJavascript("window.__tvb && window.__tvb.move(" + dx + "," + dy + "," + rep + ")", null);
+    }
+
+    private void mouseClick() {
+        WebView w = currentWeb();
+        if (w != null) w.evaluateJavascript("window.__tvb && window.__tvb.click()", null);
+    }
+}
