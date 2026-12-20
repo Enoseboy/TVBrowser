@@ -36,6 +36,7 @@ final class PinyinDict {
     private final Map<String, List<Entry>> charMap = new HashMap<>();        // pinyin -> chars by frequency
     private final TreeMap<String, List<Entry>> phraseMap = new TreeMap<>(); // joined pinyin -> words by frequency
     private final Map<String, List<Entry>> initialsMap = new HashMap<>();   // 首字母简拼 (nh -> 你好) -> words by frequency
+    private final List<String> recent = new ArrayList<>();                   // 最近上屏的词（排到候选前面）
     private final Set<String> syllables = new HashSet<>();
     private int maxSyllableLen = 1;
 
@@ -169,7 +170,8 @@ final class PinyinDict {
                 if (chars != null) addTop(set, chars, 0, 70);
             } else {
                 addTop(set, phraseMap.get(comp), 0, 16);
-                addCombos(set, seg, 28);
+                addPrefixPhrases(set, comp, 12);
+                addCombos(set, seg, 10);
             }
         } else {
             // Partial input: split into fully-segmentable head syllables + a trailing partial syllable.
@@ -193,8 +195,39 @@ final class PinyinDict {
         }
 
         out.addAll(set);
+        if (!recent.isEmpty()) out = boostRecent(out);
         if (out.size() > 80) out = new ArrayList<>(out.subList(0, 80));
         return out;
+    }
+
+    /** Remembers a committed word (most recent first) so it appears earlier next time. */
+    void remember(String word) {
+        if (word == null) return;
+        word = word.trim();
+        if (word.length() < 2) return;
+        recent.remove(word);
+        recent.add(0, word);
+        while (recent.size() > 100) recent.remove(recent.size() - 1);
+    }
+
+    void setRecent(List<String> words) {
+        recent.clear();
+        if (words == null) return;
+        for (String w : words) {
+            if (w != null && !w.isEmpty() && !recent.contains(w)) recent.add(w);
+        }
+    }
+
+    private List<String> boostRecent(List<String> list) {
+        List<String> head = new ArrayList<>();
+        for (String r : recent) {
+            if (list.contains(r)) head.add(r);
+        }
+        if (head.isEmpty()) return list;
+        for (String s : list) {
+            if (!head.contains(s)) head.add(s);
+        }
+        return head;
     }
 
     /** True when the letters are a prefix of at least one valid pinyin syllable. */
@@ -277,24 +310,25 @@ final class PinyinDict {
     }
 
     /** Character combinations for a multi-syllable input without a phrase entry (你好 → 你号, 拟好, …). */
-    private void addCombos(Set<String> set, List<String> seg, int max) {
+    private void addCombos(Set<String> set, List<String> seg, int maxAdd) {
         String[] base = new String[seg.size()];
         for (int i = 0; i < seg.size(); i++) {
             List<Entry> l = charMap.get(seg.get(i));
             if (l == null || l.isEmpty()) return;
             base[i] = l.get(0).text;
         }
-        set.add(join(base));
-        for (int idx = seg.size() - 1; idx >= 0 && set.size() < max; idx--) {
+        int added = 0;
+        if (set.add(join(base))) added++;
+        for (int idx = seg.size() - 1; idx >= 0 && added < maxAdd; idx--) {
             List<Entry> l = charMap.get(seg.get(idx));
             if (l == null) continue;
-            int added = 0;
-            for (int k = 1; k < l.size() && set.size() < max && added < 10; k++) {
+            int n = 0;
+            for (int k = 1; k < l.size() && added < maxAdd && n < 8; k++) {
                 String old = base[idx];
                 base[idx] = l.get(k).text;
-                set.add(join(base));
+                if (set.add(join(base))) added++;
                 base[idx] = old;
-                added++;
+                n++;
             }
         }
     }

@@ -16,7 +16,7 @@ final class Inject {
                   (document.head || document.documentElement).appendChild(st);
                 }
               } catch (e) {}
-              var selector = '[onclick]:not([tabindex]), [role="button"]:not([tabindex]), [role="link"]:not([tabindex]), [role="tab"]:not([tabindex]), [role="menuitem"]:not([tabindex]), [role="checkbox"]:not([tabindex]), [role="switch"]:not([tabindex])';
+              var selector = '[onclick]:not([tabindex]), [role="button"]:not([tabindex]), [role="link"]:not([tabindex]), [role="tab"]:not([tabindex]), [role="menuitem"]:not([tabindex]), [role="checkbox"]:not([tabindex]), [role="switch"]:not([tabindex]), [role="radio"]:not([tabindex]), [role="option"]:not([tabindex]), [role="menuitemcheckbox"]:not([tabindex]), [role="menuitemradio"]:not([tabindex]), [role="combobox"]:not([tabindex]), [role="textbox"]:not([tabindex]), [role="searchbox"]:not([tabindex]), summary:not([tabindex])';
               function fix(root) {
                 try {
                   var list = root.querySelectorAll ? root.querySelectorAll(selector) : [];
@@ -39,7 +39,7 @@ final class Inject {
               } catch (e) {}
               // D-pad focus start: when nothing is focused yet, arrow keys pick the nearest focusable element
               // (after that Chromium's native spatial focus navigation takes over).
-              var FOCUSABLE = 'a[href], area[href], button, input:not([type="hidden"]), select, textarea, [tabindex], [contenteditable="true"], [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="switch"], [onclick]';
+              var FOCUSABLE = 'a[href], area[href], button, input:not([type="hidden"]), select, textarea, [tabindex], [contenteditable="true"], [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="switch"], [role="radio"], [role="option"], [role="combobox"], [role="textbox"], [role="searchbox"], summary, [onclick]';
               function visibleRect(el) {
                 try {
                   var r = el.getBoundingClientRect();
@@ -115,7 +115,8 @@ final class Inject {
                 var tag = el.tagName.toUpperCase();
                 if (tag === 'A' || tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
                 var role = (el.getAttribute && el.getAttribute('role')) || '';
-                if ((el.hasAttribute && el.hasAttribute('onclick')) || /button|link|tab|menuitem|checkbox|switch/.test(role)) {
+                if (tag === 'SUMMARY') { try { el.click(); ev.preventDefault(); ev.stopPropagation(); } catch (e) {} return; }
+                if ((el.hasAttribute && el.hasAttribute('onclick')) || /button|link|tab|menuitem|checkbox|switch|radio|option|combobox/.test(role)) {
                   try { el.click(); ev.preventDefault(); ev.stopPropagation(); } catch (e) {}
                 }
               }, true);
@@ -584,21 +585,48 @@ final class Inject {
                     var overlay = document.createElement('div');
                     overlay.id = '__tvb_reader';
                     overlay.tabIndex = 0;
-                    overlay.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483646;background:#101820;color:#e8eef5;overflow-y:auto;outline:none !important;box-shadow:none !important;padding:26px 28px 80px;box-sizing:border-box;';
+                    overlay.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483646;background:#0b0b0d;color:#f5f5f7;overflow-y:auto;outline:none !important;box-shadow:none !important;padding:28px 32px 90px;box-sizing:border-box;font-family:-apple-system,"SF Pro Display","Helvetica Neue","PingFang SC",sans-serif;';
                     overlay.innerHTML =
-                      '<style>#__tvb_reader h2{font-size:24px;color:#4fc3f7;margin:22px 0 10px;line-height:1.4}#__tvb_reader blockquote{border-left:4px solid #ffc83d;margin:12px 0;padding:6px 14px;color:#b9c8d8}#__tvb_reader pre{white-space:pre-wrap;background:#1a2836;padding:12px;border-radius:8px;font-size:17px}#__tvb_reader p{margin:0 0 16px}#__tvb_reader img{max-width:100%}</style>'
+                      '<style>#__tvb_reader h2{font-size:1.05em;color:#f5f5f7;margin:26px 0 10px;line-height:1.4;font-weight:700}'
+                      + '#__tvb_reader blockquote{border-left:4px solid rgba(255,255,255,.35);margin:14px 0;padding:6px 16px;color:#c7c7cc}'
+                      + '#__tvb_reader pre{white-space:pre-wrap;background:rgba(255,255,255,.08);padding:12px 14px;border-radius:12px;font-size:0.8em}'
+                      + '#__tvb_reader p{margin:0 0 18px}#__tvb_reader img{max-width:100%;border-radius:12px}'
+                      + '#__tvb_reader a.rbtn{display:inline-block;color:#f5f5f7;background:rgba(255,255,255,.14);text-decoration:none;font-size:16px;padding:8px 16px;border-radius:999px;margin-left:10px}'
+                      + '</style>'
                       + '<div style="max-width:860px;margin:0 auto">'
-                      + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">'
-                      + '<span style="color:#ffc83d;font-weight:bold;font-size:18px">阅读模式</span>'
-                      + '<a id="__tvb_reader_exit" href="javascript:void(0)" style="color:#10161e;background:#ffc83d;text-decoration:none;font-size:16px;padding:6px 14px;border-radius:10px">退出（返回键）</a>'
+                      + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px">'
+                      + '<span style="color:#98989f;font-weight:600;font-size:16px;letter-spacing:0.08em">阅读模式</span>'
+                      + '<span><a id="__tvb_reader_minus" class="rbtn" href="javascript:void(0)">A-</a>'
+                      + '<a id="__tvb_reader_plus" class="rbtn" href="javascript:void(0)">A+</a>'
+                      + '<a id="__tvb_reader_exit" class="rbtn" href="javascript:void(0)">退出（返回键）</a></span>'
                       + '</div>'
-                      + '<div style="font-size:28px;font-weight:bold;color:#ffc83d;line-height:1.4;margin-bottom:18px">' + escHtml(title || '阅读模式') + '</div>'
-                      + '<div style="font-size:22px;line-height:1.9;color:#e8eef5">' + html + '</div>'
+                      + '<div style="font-size:28px;font-weight:700;color:#f5f5f7;line-height:1.4;margin-bottom:20px">' + escHtml(title || '阅读模式') + '</div>'
+                      + '<div id="__tvb_reader_body" style="font-size:22px;line-height:1.9;color:#e5e5ea">' + html + '</div>'
                       + '</div>';
                     document.documentElement.appendChild(overlay);
                     if (document.getElementById('__tvb_dark_css')) overlay.style.filter = 'invert(1) hue-rotate(180deg)';
+                    var bodyEl = document.getElementById('__tvb_reader_body');
+                    var fs = 22;
+                    var setFs = function (v) {
+                      fs = Math.max(16, Math.min(40, v));
+                      if (bodyEl) bodyEl.style.fontSize = fs + 'px';
+                    };
                     var ex = document.getElementById('__tvb_reader_exit');
                     if (ex) ex.addEventListener('click', function (ev) { ev.preventDefault(); window.__tvbReader.off(); });
+                    var pm = document.getElementById('__tvb_reader_minus');
+                    if (pm) pm.addEventListener('click', function (ev) { ev.preventDefault(); setFs(fs - 3); });
+                    var pp = document.getElementById('__tvb_reader_plus');
+                    if (pp) pp.addEventListener('click', function (ev) { ev.preventDefault(); setFs(fs + 3); });
+                    if (!window.__tvbReaderKeys) {
+                      window.__tvbReaderKeys = true;
+                      document.addEventListener('keydown', function (ev) {
+                        var o = document.getElementById('__tvb_reader');
+                        if (!o) return;
+                        var k = ev.keyCode;
+                        if (k === 40 || k === 34) { o.scrollTop += o.clientHeight * 0.8; ev.preventDefault(); ev.stopPropagation(); }
+                        else if (k === 38 || k === 33) { o.scrollTop -= o.clientHeight * 0.8; ev.preventDefault(); ev.stopPropagation(); }
+                      }, true);
+                    }
                     overlay.focus();
                     return count;
                   } catch (e) { return 0; }

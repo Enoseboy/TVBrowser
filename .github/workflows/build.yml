@@ -27,6 +27,21 @@ jobs:
           java-version: '21'
           cache: gradle
 
+      - name: Test pinyin dictionary engine (desktop JVM)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/py
+          javac -encoding UTF-8 -d /tmp/py app/src/main/java/app/tvbrowser/PinyinDict.java tools/PinyinDictTest.java
+          java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -cp /tmp/py app.tvbrowser.PinyinDictTest app/src/main/assets/pinyin.txt > /tmp/py/out.txt
+          head -20 /tmp/py/out.txt
+          grep -qE "^nihao \([0-9]+\): 你好 " /tmp/py/out.txt
+          grep -qE "^xian \([0-9]+\): 先 县 现 线 " /tmp/py/out.txt
+          grep -qE "^zhongguo \([0-9]+\): 中国 " /tmp/py/out.txt
+          grep -qE "^zg \([0-9]+\): 中国 " /tmp/py/out.txt
+          grep -qE "^wsm \([0-9]+\): 为什么" /tmp/py/out.txt
+          echo "pinyin dict engine OK"
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:

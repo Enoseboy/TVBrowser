@@ -83,6 +83,31 @@ final class Prefs {
     static void setMouseSpeed(Context c, int v) { sp(c).edit().putInt("mouse_speed", v).apply(); }
     static float mouseSpeedValue(Context c) { return MOUSE_SPEED_VALUES[mouseSpeed(c)]; }
 
+    // ---------- recent pinyin words ----------
+
+    static List<String> recentWords(Context c) {
+        List<String> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(sp(c).getString("recent_words", "[]"));
+            for (int i = 0; i < arr.length(); i++) out.add(arr.optString(i));
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    static void addRecentWord(Context c, String w) {
+        if (w == null) return;
+        w = w.trim();
+        if (w.length() < 2) return;
+        List<String> out = new ArrayList<>();
+        out.add(w);
+        for (String s : recentWords(c)) {
+            if (!s.equals(w) && out.size() < 100) out.add(s);
+        }
+        JSONArray arr = new JSONArray();
+        for (String s : out) arr.put(s);
+        sp(c).edit().putString("recent_words", arr.toString()).apply();
+    }
+
     // ---------- downloads ----------
 
     static final class Download {

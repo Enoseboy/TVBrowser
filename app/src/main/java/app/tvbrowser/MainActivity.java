@@ -69,6 +69,7 @@ public class MainActivity extends Activity {
     private TextView banner;
     private FrameLayout.LayoutParams bannerLp;
     private TextView mouseBadge;
+    private TextView entryHint;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final List<BrowserTab> tabs = new ArrayList<>();
@@ -99,6 +100,34 @@ public class MainActivity extends Activity {
 
     // mouse drag state
     private boolean mouseDragging = false;
+
+    // downloads still in progress (polled for a completion banner)
+    private final java.util.Set<Long> pendingDownloads = new java.util.HashSet<>();
+    private final Runnable downloadWatch = new Runnable() {
+        @Override public void run() {
+            if (pendingDownloads.isEmpty()) return;
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            if (dm == null) { pendingDownloads.clear(); return; }
+            java.util.Iterator<Long> it = pendingDownloads.iterator();
+            while (it.hasNext()) {
+                long id = it.next();
+                String st = downloadStatus(dm, id);
+                if (st.startsWith("已完成")) {
+                    it.remove();
+                    showBanner("下载完成：" + downloadName(id));
+                } else if (st.startsWith("失败") || st.startsWith("已移除")) {
+                    it.remove();
+                    showBanner("下载失败：" + downloadName(id));
+                }
+            }
+            if (!pendingDownloads.isEmpty()) ui.postDelayed(this, 1500);
+        }
+    };
+
+    private String downloadName(long id) {
+        for (Prefs.Download d : Prefs.downloads(this)) if (d.id == id) return d.name;
+        return "文件";
+    }
 
     // ------------------------------------------------------------------ lifecycle
 
@@ -154,6 +183,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        ui.removeCallbacks(downloadWatch);
         for (BrowserTab t : tabs) {
             try {
                 webContainer.removeView(t.web);
@@ -192,6 +222,7 @@ public class MainActivity extends Activity {
         Thread t = new Thread(() -> {
             try {
                 PinyinDict d = PinyinDict.load(getApplicationContext().getAssets().open("pinyin.txt"));
+                d.setRecent(Prefs.recentWords(getApplicationContext()));
                 synchronized (this) { pinyinDict = d; }
             } catch (Throwable ignored) {}
         }, "pinyin-dict");
@@ -206,6 +237,7 @@ public class MainActivity extends Activity {
             if (pinyinDict == null) {
                 try {
                     pinyinDict = PinyinDict.load(getAssets().open("pinyin.txt"));
+                    pinyinDict.setRecent(Prefs.recentWords(this));
                 } catch (Throwable e) {
                     pinyinDict = null;
                 }
@@ -607,6 +639,9 @@ public class MainActivity extends Activity {
             if (dm != null) {
                 long id = dm.enqueue(req);
                 Prefs.addDownload(this, id, name, url);
+                pendingDownloads.add(id);
+                ui.removeCallbacks(downloadWatch);
+                ui.postDelayed(downloadWatch, 1500);
                 showBanner("开始下载：" + name);
             }
         } catch (Exception e) {
@@ -1533,7 +1568,9 @@ public class MainActivity extends Activity {
 
         TextView hintView = Ui.text(this, forPage
                 ? "方向键选字 · 确定键输入 · 拼音候选条按↑进入 · 返回键取消"
-                : "输入网址或关键词 · 确定键=转到 · 按↓进入键盘 · 返回键=关闭", compact ? 12 : 14, Ui.MUTED, false);
+                : "输入网址或关键词 · 按「中/英」切拼音 · 确定键=转到 · 返回键=关闭", compact ? 12 : 14, Ui.MUTED, false);
+        entryHint = hintView;
+        updateEntryHint();
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hlp.topMargin = Ui.dp(this, compact ? 8 : 14);
@@ -1582,11 +1619,7 @@ public class MainActivity extends Activity {
                     break;
                 case "完成":
                 case "转到":
-                    if (pinyinOn && !pinyinComp.isEmpty() && !pinyinCands.isEmpty()) {
-                        insertAtCursor(pinyinCands.get(0));
-                        pinyinComp = "";
-                        refreshPinyin();
-                    }
+                    if (pinyinOn && !pinyinComp.isEmpty() && !pinyinCands.isEmpty()) commitPinyin(pinyinCands.get(0));
                     submitEntry();
                     break;
                 case "输入法": {
@@ -1602,11 +1635,7 @@ public class MainActivity extends Activity {
                         pinyinComp += token;
                         refreshPinyin();
                     } else {
-                        if (pinyinOn && !pinyinComp.isEmpty() && !pinyinCands.isEmpty()) {
-                            insertAtCursor(pinyinCands.get(0));
-                            pinyinComp = "";
-                            refreshPinyin();
-                        }
+                        if (pinyinOn && !pinyinComp.isEmpty() && !pinyinCands.isEmpty()) commitPinyin(pinyinCands.get(0));
                         insertAtCursor(token);
                     }
                     break;
@@ -1647,11 +1676,28 @@ public class MainActivity extends Activity {
             pinyinCands.clear();
         }
         if (keypad != null) keypad.setPinyinState(pinyinOn, pinyinComp, pinyinCands);
+        updateEntryHint();
+    }
+
+    private void updateEntryHint() {
+        if (entryHint == null) return;
+        if (entryForPage) {
+            entryHint.setText(pinyinOn
+                    ? "方向键选字 · 确定键输入 · 候选条按↑进入 · 返回键取消"
+                    : "英文输入 · 确定键输入 · 按「中/英」切拼音 · 返回键取消");
+        } else {
+            entryHint.setText(pinyinOn
+                    ? "拼音搜索：敲字母选词 · 确定键=搜索 · 返回键=关闭"
+                    : "输入网址或关键词 · 按「中/英」切拼音 · 确定键=转到 · 返回键=关闭");
+        }
     }
 
     private void commitPinyin(String text) {
         if (text == null) return;
         insertAtCursor(text);
+        PinyinDict d = pinyinDict;
+        if (d != null) d.remember(text);
+        if (text.length() >= 2) Prefs.addRecentWord(this, text);
         pinyinComp = "";
         pinyinCands.clear();
         refreshPinyin();
@@ -1779,6 +1825,7 @@ public class MainActivity extends Activity {
         }
         addrEdit = null;
         keypad = null;
+        entryHint = null;
         boolean wasEntry = mode == MODE_ADDRESS;
         if (wasEntry) mode = modeBeforeEntry;
         if (mode == MODE_ADDRESS) mode = MODE_PAGE;
