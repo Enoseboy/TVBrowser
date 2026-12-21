@@ -20,7 +20,8 @@ final class Ui {
     static final int BG = 0xFF0B0B0D;             // tvOS near-black canvas
     static final int PANEL = 0x1FFFFFFF;          // translucent white card fill (12%)
     static final int PANEL_STROKE = 0;            // tvOS cards have no borders
-    static final int GLASS = 0xF51C1C1E;          // dark glass surface for panels (near-opaque so page text behind does not bleed into labels)
+    static final int GLASS = 0xF2151518;          // dark glass surface for panels (near-opaque so page text behind does not bleed into labels)
+    static final int HAIRLINE = 0x17FFFFFF;       // 1dp hairline that crisps up glass panels
     static final int TEXT = 0xFFF5F5F7;           // primary label
     static final int MUTED = 0xFF98989F;          // secondary label
     static final int ACCENT = 0xFFFFFFFF;         // focused card fill (white)
@@ -37,6 +38,15 @@ final class Ui {
 
     static Typeface medium() { return Typeface.create("sans-serif-medium", Typeface.NORMAL); }
     static Typeface light() { return Typeface.create("sans-serif-light", Typeface.NORMAL); }
+
+    /** Floating glass panel: near-opaque charcoal, 30dp corners, subtle hairline edge. */
+    static GradientDrawable panelBg(Context c) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(GLASS);
+        g.setCornerRadius(dp(c, 30));
+        g.setStroke(Math.max(1, dp(c, 1)), HAIRLINE);
+        return g;
+    }
 
     static GradientDrawable round(int fill, int strokeColor, int radiusPx) {
         GradientDrawable g = new GradientDrawable();
@@ -86,7 +96,7 @@ final class Ui {
         b.setAllCaps(false);
         b.setTypeface(medium());
         b.setTextColor(focusText());
-        b.setBackground(focusBg(c, 14));
+        b.setBackground(focusBg(c, 16));
         b.setGravity(Gravity.CENTER);
         b.setPadding(dp(c, 10), 0, dp(c, 10), 0);
         b.setFocusable(true);
