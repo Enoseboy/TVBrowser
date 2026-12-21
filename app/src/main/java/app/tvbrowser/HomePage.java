@@ -97,6 +97,8 @@ final class HomePage {
          .append("box-shadow:0 16px 40px rgba(0,0,0,0.55);}")
          .append(".empty{color:#98989f;font-size:15px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.08);")
          .append("border-radius:18px;padding:16px 22px;}")
+         .append("@media (max-width:720px){.hint{display:none;}a.search .sk{display:none;}")
+         .append("body{padding:26px 26px 40px;}h2{margin-top:22px;}}")
          .append("</style></head><body>")
          .append("<div class='glow g-a'></div><div class='glow g-b'></div><div class='page'>");
 
@@ -156,8 +158,8 @@ final class HomePage {
             "color:#c7c7cf;outline:none;margin-bottom:6px;" +
             "transition:transform .16s cubic-bezier(.2,.8,.2,1),background .16s,color .16s,box-shadow .16s;}" +
             "a.search svg{width:26px;height:26px;flex:none;}" +
-            "a.search .st{font-size:22px;font-weight:500;}" +
-            "a.search .sk{margin-left:auto;font-size:14px;opacity:0.55;}" +
+            "a.search .st{font-size:22px;font-weight:500;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}" +
+            "a.search .sk{margin-left:auto;font-size:14px;opacity:0.55;flex:none;white-space:nowrap;}" +
             "a.search:focus{background:#ffffff;color:#0b0b0d;border-color:transparent;transform:scale(1.02);" +
             "box-shadow:0 24px 60px rgba(0,0,0,0.55);}";
 

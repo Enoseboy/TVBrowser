@@ -904,12 +904,14 @@ public class MainActivity extends Activity {
         col.setGravity(Gravity.CENTER_HORIZONTAL);
         col.setClipChildren(false);
         col.setClipToPadding(false);
-        int pad = Ui.dp(this, 26);
+        // Compact layout on short screens (e.g. phones in landscape, ~411dp) so all 5 rows fit.
+        boolean compact = getResources().getConfiguration().screenHeightDp < 480;
+        int pad = Ui.dp(this, compact ? 18 : 26);
         col.setPadding(pad, pad, pad, pad);
         col.setBackground(Ui.panelBg(this));
         col.setElevation(Ui.dp(this, 18));
 
-        TextView title = Ui.text(this, "菜单", 28, Ui.TEXT, true);
+        TextView title = Ui.text(this, "菜单", compact ? 22 : 28, Ui.TEXT, true);
         col.addView(title, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -921,13 +923,14 @@ public class MainActivity extends Activity {
                 {"桌面版", "退出", "", ""}
         };
         Button first = null;
-        int gap = Ui.dp(this, 12);
+        int gap = Ui.dp(this, compact ? 8 : 10);
+        int rowH = Ui.dp(this, compact ? 46 : 56);
         for (String[] rowItems : items) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setClipChildren(false);
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 60));
+                    ViewGroup.LayoutParams.MATCH_PARENT, rowH);
             rlp.topMargin = gap;
             row.setLayoutParams(rlp);
             for (String label : rowItems) {
@@ -940,7 +943,7 @@ public class MainActivity extends Activity {
                     continue;
                 }
                 final String action = label;
-                Button b = Ui.button(this, label, 19);
+                Button b = Ui.button(this, label, compact ? 16 : 19);
                 b.setSingleLine(true);
                 b.setEllipsize(TextUtils.TruncateAt.END);
                 b.setPadding(Ui.dp(this, 4), 0, Ui.dp(this, 4), 0);
@@ -954,16 +957,16 @@ public class MainActivity extends Activity {
             col.addView(row);
         }
 
-        TextView hint = Ui.text(this, "方向键选择 · 确定执行 · 返回键关闭", 13, Ui.MUTED, false);
+        TextView hint = Ui.text(this, "方向键选择 · 确定执行 · 返回键关闭", compact ? 12 : 13, Ui.MUTED, false);
         hint.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hlp.topMargin = Ui.dp(this, 18);
+        hlp.topMargin = Ui.dp(this, compact ? 10 : 16);
         col.addView(hint, hlp);
 
         FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
-        int hm = (int) (getResources().getDisplayMetrics().widthPixels * 0.08);
+        int hm = (int) (getResources().getDisplayMetrics().widthPixels * (compact ? 0.12 : 0.08));
         clp.leftMargin = hm;
         clp.rightMargin = hm;
         overlay.addView(col, clp);
