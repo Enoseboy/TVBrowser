@@ -879,6 +879,19 @@ public class MainActivity extends Activity {
         if (overlayView != null) {
             try { root.removeView(overlayView); } catch (Exception ignored) {}
             overlayView = null;
+            setWebFocusable(true);
+        }
+    }
+
+    /**
+     * While one of our overlays is open the page behind must not grab focus (pages with autofocus
+     * or Chromium error pages do), otherwise arrow keys and OK end up acting on the page.
+     */
+    private void setWebFocusable(boolean focusable) {
+        for (BrowserTab t : tabs) {
+            if (t.web == null) continue;
+            t.web.setFocusable(focusable);
+            t.web.setFocusableInTouchMode(focusable);
         }
     }
 
@@ -894,6 +907,7 @@ public class MainActivity extends Activity {
         if (fullscreenView != null) return;
         hideIme();
         removeOverlayView();
+        setWebFocusable(false);
         mode = MODE_OVERLAY;
 
         FrameLayout overlay = new FrameLayout(this);
@@ -1214,6 +1228,7 @@ public class MainActivity extends Activity {
     private void showPanel(String title, PanelFill fill) {
         hideIme();
         removeOverlayView();
+        setWebFocusable(false);
         mode = MODE_OVERLAY;
 
         FrameLayout overlay = new FrameLayout(this);
@@ -1299,7 +1314,7 @@ public class MainActivity extends Activity {
     }
 
     private Button listButton(String text, View.OnClickListener click) {
-        Button b = Ui.button(this, text, 19);
+        Button b = Ui.button(this, text, 19, false);
         b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         b.setPadding(Ui.dp(this, 22), 0, Ui.dp(this, 22), 0);
         b.setMaxLines(2);
@@ -1526,6 +1541,7 @@ public class MainActivity extends Activity {
     private void openTextEntry(boolean forPage, String kind, String hint, String initial) {
         if (mode == MODE_ADDRESS) return;
         removeOverlayView();
+        setWebFocusable(false);
         entryForPage = forPage;
         modeBeforeEntry = mode;
         if (mode == MODE_MOUSE) {
@@ -1853,6 +1869,7 @@ public class MainActivity extends Activity {
         if (entryOverlay != null) {
             try { root.removeView(entryOverlay); } catch (Exception ignored) {}
             entryOverlay = null;
+            setWebFocusable(true);
         }
         addrEdit = null;
         keypad = null;

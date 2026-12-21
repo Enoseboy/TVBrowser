@@ -90,6 +90,11 @@ final class Ui {
 
     @SuppressWarnings("deprecation")
     static Button button(Context c, String label, float textSp) {
+        return button(c, label, textSp, true);
+    }
+
+    @SuppressWarnings("deprecation")
+    static Button button(Context c, String label, float textSp, boolean scaleOnFocus) {
         Button b = new Button(c);
         b.setText(label);
         b.setTextSize(textSp);
@@ -104,11 +109,15 @@ final class Ui {
         b.setStateListAnimator(null);
         b.setElevation(0);
         b.setOnFocusChangeListener((v, hasFocus) -> {
-            v.animate()
-                    .scaleX(hasFocus ? 1.07f : 1f)
-                    .scaleY(hasFocus ? 1.07f : 1f)
-                    .setDuration(140)
-                    .start();
+            // Scaling a full-width list row would be clipped square by the list viewport, so only
+            // standalone buttons (menu etc.) zoom on focus; list rows just flip to white + shadow.
+            if (scaleOnFocus) {
+                v.animate()
+                        .scaleX(hasFocus ? 1.07f : 1f)
+                        .scaleY(hasFocus ? 1.07f : 1f)
+                        .setDuration(140)
+                        .start();
+            }
             v.setElevation(hasFocus ? dp(c, 10) : 0);
         });
         return b;
