@@ -78,6 +78,7 @@ public class MainActivity extends Activity {
     private int mode = MODE_PAGE;
 
     private View overlayView;
+    private int nextPanelFocus = -1;
     private FrameLayout entryOverlay;
     private EditText addrEdit;
     private KeyPad keypad;
@@ -1230,6 +1231,8 @@ public class MainActivity extends Activity {
         removeOverlayView();
         setWebFocusable(false);
         mode = MODE_OVERLAY;
+        final int wantFocus = nextPanelFocus;
+        nextPanelFocus = -1;
 
         FrameLayout overlay = new FrameLayout(this);
         overlay.setBackgroundColor(0xC8000000);
@@ -1293,7 +1296,12 @@ public class MainActivity extends Activity {
 
         list.post(() -> {
             sc.setClipBounds(new Rect(0, 0, sc.getWidth(), sc.getHeight()));
-            View f = findFirstFocusable(list);
+            View f = null;
+            if (wantFocus >= 0 && wantFocus < list.getChildCount()) {
+                View ch = list.getChildAt(wantFocus);
+                if (ch instanceof ViewGroup) f = findFirstFocusable((ViewGroup) ch);
+            }
+            if (f == null) f = findFirstFocusable(list);
             if (f != null) f.requestFocus();
             hideIme();
             ui.postDelayed(this::hideIme, 150);
@@ -1456,6 +1464,7 @@ public class MainActivity extends Activity {
             Button se = listButton("搜索引擎：" + Prefs.SEARCH_NAMES[Prefs.searchEngine(this)], v -> {
                 int next = (Prefs.searchEngine(this) + 1) % Prefs.SEARCH_NAMES.length;
                 Prefs.setSearchEngine(this, next);
+                nextPanelFocus = 0;
                 showSettingsPanel();
                 showBanner("搜索引擎：" + Prefs.SEARCH_NAMES[next]);
             });
@@ -1467,6 +1476,7 @@ public class MainActivity extends Activity {
                 applySettingsToTabs();
                 BrowserTab ct = current();
                 if (ct != null && !ct.home) ct.web.reload();
+                nextPanelFocus = 1;
                 showSettingsPanel();
                 showBanner("浏览器标识：" + Prefs.UA_NAMES[next]);
             });
@@ -1479,6 +1489,7 @@ public class MainActivity extends Activity {
                 int next = Prefs.ZOOMS[(idx + 1) % Prefs.ZOOMS.length];
                 Prefs.setZoom(this, next);
                 applySettingsToTabs();
+                nextPanelFocus = 2;
                 showSettingsPanel();
                 showBanner("字体大小：" + next + "%");
             });
@@ -1492,6 +1503,7 @@ public class MainActivity extends Activity {
                     if (mw != null) mw.evaluateJavascript("window.__tvb && window.__tvb.setSpeed("
                             + Prefs.MOUSE_SPEED_VALUES[next] + ")", null);
                 }
+                nextPanelFocus = 3;
                 showSettingsPanel();
                 showBanner("鼠标速度：" + Prefs.MOUSE_SPEED_NAMES[next]);
             });
@@ -1500,6 +1512,7 @@ public class MainActivity extends Activity {
             Button pinyin = listButton("中文拼音输入：" + (Prefs.pinyinOn(this) ? "开" : "关"), v -> {
                 boolean next = !Prefs.pinyinOn(this);
                 Prefs.setPinyinOn(this, next);
+                nextPanelFocus = 4;
                 showSettingsPanel();
                 showBanner("中文拼音输入：" + (next ? "开" : "关"));
             });

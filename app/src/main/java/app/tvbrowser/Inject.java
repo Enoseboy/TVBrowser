@@ -494,6 +494,8 @@ final class Inject {
                 } else if (st && st.parentNode) {
                   st.parentNode.removeChild(st);
                 }
+                var rd = document.getElementById('__tvb_reader');
+                if (rd) rd.style.filter = on ? 'invert(1) hue-rotate(180deg)' : '';
                 return !!on;
               };
 
