@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>网页内核与媒体自检</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:24px;background:#101923;color:#eaf3ff;font-family:sans-serif}
+h1{font-size:24px;margin:0 0 8px}h2{font-size:17px;margin:0 0 12px}p{line-height:1.5;color:#b2c5dc;margin:6px 0 14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+section{padding:16px;background:linear-gradient(125deg,#293d52,#1b293a);border:1px solid #4a6279;border-radius:18px}
+video,canvas{width:100%;background:#0c1622;border-radius:10px}
+button{background:#dff2ff;color:#122136;font-size:16px;padding:12px 16px;border:0;border-radius:10px;margin-top:8px}button:focus{outline:3px solid white;outline-offset:3px}
+dl{margin:0}dt{color:#b2c5dc;font-size:13px;margin-top:10px}dd{margin:2px 0;word-break:break-word}
+.track{position:relative;background:#101923;height:20px;border-radius:10px;overflow:hidden}.ball{width:42px;height:20px;background:#91d4e6;border-radius:10px;animation:slide 2s ease-in-out infinite alternate}
+@keyframes slide{to{transform:translateX(185px)}}.good{color:#8fe7bc}
+</style></head><body>
+<h1>网页内核与媒体自检</h1><p>在电视上打开本页，确认彩色视频、Canvas 和动画持续运行。能力探测不等同于网站、DRM 或真实网络验证。</p>
+<div class="grid">
+<section><h2>实际视频</h2><video id="clip" controls playsinline preload="metadata" src="engine-check.mp4"></video><button id="play">播放 / 暂停</button><button id="full">全屏</button><p id="media">等待播放</p></section>
+<section><h2>互动与动画</h2><canvas id="canvas" width="480" height="180"></canvas><div class="track"><div class="ball"></div></div><p id="frames">正在采样动画帧…</p><button id="hit">测试确定键 / 点击</button><p id="hits">点击 0 次</p></section>
+<section><h2>媒体与图形接口</h2><dl id="caps"></dl></section>
+<section><h2>当前网页标识</h2><p id="ua"></p><p>真实 WebView 版本还受电视系统组件更新影响；切换浏览器标识不会更新内核。</p></section>
+</div><script>
+(function(){
+var v=document.getElementById('clip'), media=document.getElementById('media'), count=0;
+function report(text){media.textContent=text}
+v.addEventListener('playing',function(){report('正在播放 '+v.videoWidth+' × '+v.videoHeight);});
+v.addEventListener('timeupdate',function(){if(!v.paused)report('正在播放 '+v.currentTime.toFixed(1)+' / '+v.duration.toFixed(1)+' 秒');});
+v.addEventListener('ended',function(){report('已播放到结尾');});
+v.addEventListener('error',function(){report('视频错误 '+(v.error?v.error.code:'未知'));});
+v.addEventListener('pause',function(){if(!v.ended)report('暂停');});
+document.getElementById('play').onclick=function(){if(v.paused){if(v.ended)v.currentTime=0;var p=v.play();if(p&&p.catch)p.catch(function(e){report(e.message);});}else v.pause();};
+document.getElementById('full').onclick=function(){try{var f=v.requestFullscreen||v.webkitRequestFullscreen||v.webkitEnterFullscreen;if(!f){report('未公开全屏接口');return;}var p=f.call(v);if(p&&p.catch)p.catch(function(e){report(e.message);});}catch(e){report(e.message);}};
+document.getElementById('hit').onclick=function(e){document.getElementById('hits').textContent='点击 '+(++count)+' 次 · '+(e.isTrusted?'原生事件':'脚本事件');};
+var c=document.getElementById('canvas'),ctx=c.getContext('2d'),start=0,n=0;
+function draw(t){if(!start)start=t;n++;if(ctx){ctx.fillStyle='#101923';ctx.fillRect(0,0,480,180);ctx.fillStyle='#8fe7bc';ctx.beginPath();ctx.arc(240+170*Math.sin(t/650),90,24,0,Math.PI*2);ctx.fill();}
+if(t-start>=1500){document.getElementById('frames').textContent='动画采样约 '+Math.round(n*1000/(t-start))+' FPS（当前页面）';n=0;start=t;}requestAnimationFrame(draw);}
+requestAnimationFrame(draw);
+var dl=document.getElementById('caps');function cap(k,s){var dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=s;dl.appendChild(dt);dl.appendChild(dd);}
+function support(s){return v.canPlayType(s)||'未声明支持';}function mse(s){return window.MediaSource&&MediaSource.isTypeSupported(s)?'支持':'未声明支持';}
+cap('H.264 / MP4',support('video/mp4; codecs="avc1.42E01E"'));cap('VP9 / WebM',support('video/webm; codecs="vp9"'));cap('AAC',support('audio/mp4; codecs="mp4a.40.2"'));cap('MSE H.264',mse('video/mp4; codecs="avc1.42E01E"'));
+var gl=false;try{var gc=document.createElement('canvas');gl=!!(gc.getContext('webgl2')||gc.getContext('webgl'));}catch(e){}
+cap('WebGL',gl?'可创建上下文':'不可用');cap('Canvas 2D',ctx?'可用':'不可用');cap('WebAssembly',typeof WebAssembly==='object'?'可用':'不可用');cap('加密媒体 EME',typeof navigator.requestMediaKeySystemAccess==='function'?'接口存在（未验证 DRM）':'接口未公开');
+document.getElementById('ua').textContent=navigator.userAgent;
+})();
+</script></body></html>

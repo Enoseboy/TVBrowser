@@ -2,14 +2,14 @@ name: Build APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, feat/tvb-0.4-glass-media ]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: tvbrowser-build
+  group: tvbrowser-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -30,6 +30,13 @@ jobs:
       - name: Check injected JavaScript syntax (node --check)
         shell: bash
         run: python3 tools/check_injected_js.py
+
+      - name: Test browser identity
+        shell: bash
+        run: |
+          mkdir -p /tmp/ua
+          javac -encoding UTF-8 -d /tmp/ua app/src/main/java/app/tvbrowser/BrowserIdentity.java tools/BrowserIdentityTest.java
+          java -cp /tmp/ua app.tvbrowser.BrowserIdentityTest
 
       - name: Test pinyin dictionary engine (desktop JVM)
         shell: bash

@@ -20,11 +20,6 @@ final class Prefs {
     static final int[] ZOOMS = {100, 115, 130, 150, 85};
 
     static final String HOME_BASE = "https://tvbrowser.home/";
-    static final String UA_ANDROID_STRING =
-            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
-    static final String UA_DESKTOP_STRING =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
-
     static final class Entry {
         public final String title;
         public final String url;
@@ -38,16 +33,12 @@ final class Prefs {
         return c.getSharedPreferences("tvbrowser", Context.MODE_PRIVATE);
     }
 
-    static int uaMode(Context c) { return sp(c).getInt("ua", UA_ANDROID); }
+    static int uaMode(Context c) { int mode = sp(c).getInt("ua", UA_ANDROID); return mode >= 0 && mode < UA_NAMES.length ? mode : UA_ANDROID; }
     static void setUaMode(Context c, int v) { sp(c).edit().putInt("ua", v).apply(); }
 
-    /** null means "keep the device default user agent". */
-    static String userAgent(Context c) {
-        switch (uaMode(c)) {
-            case UA_DESKTOP: return UA_DESKTOP_STRING;
-            case UA_DEVICE: return null;
-            default: return UA_ANDROID_STRING;
-        }
+    static String userAgent(Context c, boolean desktop) {
+        return BrowserIdentity.forMode(android.webkit.WebSettings.getDefaultUserAgent(c),
+                desktop ? UA_DESKTOP : uaMode(c));
     }
 
     static int searchEngine(Context c) { return sp(c).getInt("search", 0); }

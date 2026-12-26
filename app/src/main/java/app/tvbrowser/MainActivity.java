@@ -60,6 +60,8 @@ public class MainActivity extends Activity {
     private static final int MODE_ADDRESS = 3;  // Address bar + on-screen keyboard
 
     private static final int REQ_FILE = 1001;
+    private static final String ENGINE_CHECK = "file:///android_asset/engine-check.html";
+    private static final String ERROR_BASE = "https://tvbrowser.home/error/";
 
     private static final float[] PAGE_ZOOMS = {0.8f, 0.9f, 1.0f, 1.15f, 1.3f, 1.5f, 1.75f};
     private static final int PAGE_ZOOM_DEFAULT = 2;
@@ -102,6 +104,7 @@ public class MainActivity extends Activity {
 
     // mouse drag state
     private boolean mouseDragging = false;
+    private long mouseGestureUntil = 0;
 
     // downloads still in progress (polled for a completion banner)
     private final java.util.Set<Long> pendingDownloads = new java.util.HashSet<>();
@@ -185,7 +188,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        ui.removeCallbacks(downloadWatch);
+        ui.removeCallbacksAndMessages(null);
         for (BrowserTab t : tabs) {
             try {
                 webContainer.removeView(t.web);
@@ -341,7 +344,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
-        s.setAllowFileAccess(true);
+        s.setAllowFileAccess(false);
         s.setAllowContentAccess(true);
         s.setLoadsImagesAutomatically(true);
         s.setLoadWithOverviewMode(true);
@@ -355,7 +358,7 @@ public class MainActivity extends Activity {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setDefaultTextEncodingName("utf-8");
         s.setTextZoom(Prefs.zoom(this));
-        String ua = Prefs.userAgent(this);
+        String ua = Prefs.userAgent(this, false);
         if (ua != null) s.setUserAgentString(ua);
         if (Build.VERSION.SDK_INT >= 33) s.setAlgorithmicDarkeningAllowed(false);
 
@@ -364,9 +367,9 @@ public class MainActivity extends Activity {
         cm.setAcceptThirdPartyCookies(w, true);
 
         w.setWebViewClient(new TvClient());
-        w.setWebChromeClient(new TvChrome());
+        w.setWebChromeClient(new TvChrome(w));
         w.setDownloadListener(this::onDownload);
-        w.addJavascriptInterface(new TvBridge(), "TVBHost");
+        w.addJavascriptInterface(new TvBridge(w), "TVBHost");
         if (Build.VERSION.SDK_INT >= 26) w.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         return w;
     }
@@ -387,15 +390,31 @@ public class MainActivity extends Activity {
 
     private void selectTab(int index) {
         if (index < 0 || index >= tabs.size()) return;
-        webContainer.removeAllViews();
-        currentIndex = index;
         BrowserTab t = tabs.get(index);
-        webContainer.addView(t.web);
-        t.web.requestFocus();
+        WebView old = webContainer.getChildCount() == 0 ? null : (WebView) webContainer.getChildAt(0);
+        if (old != t.web) {
+            if (fullscreenView != null) hideFullscreen();
+            if (old != null) {
+                // onPause alone does not guarantee that a playing video becomes silent.
+                old.evaluateJavascript("document.querySelectorAll('video,audio').forEach(function(m){m.pause()})", null);
+                old.onPause();
+            }
+            webContainer.removeAllViews();
+            webContainer.addView(t.web);
+        }
+        currentIndex = index;
+        t.web.onResume();
+        progress.setProgress(t.web.getProgress());
+        progress.setVisibility(t.web.getProgress() < 100 ? View.VISIBLE : View.GONE);
+        boolean page = mode == MODE_PAGE || mode == MODE_MOUSE;
+        t.web.setFocusable(page);
+        t.web.setFocusableInTouchMode(page);
+        if (page) t.web.requestFocus();
     }
 
     private void closeTab(int index) {
         if (index < 0 || index >= tabs.size()) return;
+        BrowserTab active = current();
         BrowserTab t = tabs.remove(index);
         try {
             webContainer.removeView(t.web);
@@ -407,10 +426,8 @@ public class MainActivity extends Activity {
             newTab(null);
             return;
         }
-        if (index < currentIndex) currentIndex--;
-        if (currentIndex >= tabs.size()) currentIndex = tabs.size() - 1;
-        if (currentIndex < 0) currentIndex = 0;
-        selectTab(currentIndex);
+        int next = active == t ? Math.min(index, tabs.size() - 1) : tabs.indexOf(active);
+        selectTab(Math.max(0, next));
     }
 
     private void loadHome(BrowserTab tab) {
@@ -473,16 +490,18 @@ public class MainActivity extends Activity {
                 tab.home = false;
                 tab.url = url;
             }
-            if (!tab.home) Prefs.addHistory(MainActivity.this, tab.title, tab.url);
-            view.evaluateJavascript(Inject.JS_FOCUS, null);
-            view.evaluateJavascript(Inject.JS_INPUT_HOOK, null);
-            view.evaluateJavascript(Inject.JS_MOUSE, null);
-            view.evaluateJavascript(Inject.JS_EXTRAS, null);
-            if (tab.dark) view.evaluateJavascript("window.__tvbDark && window.__tvbDark(true)", null);
-            if (tab.zoomIdx != PAGE_ZOOM_DEFAULT) view.evaluateJavascript(Inject.jsZoom(PAGE_ZOOMS[tab.zoomIdx]), null);
+            if (!tab.home && url != null && !url.startsWith(Prefs.HOME_BASE)) Prefs.addHistory(MainActivity.this, tab.title, tab.url);
+            if (!tab.nativeMode || tab.home || (url != null && url.startsWith(ERROR_BASE))) {
+                view.evaluateJavascript(Inject.JS_FOCUS, null);
+                view.evaluateJavascript(Inject.JS_INPUT_HOOK, null);
+                view.evaluateJavascript(Inject.JS_EXTRAS, null);
+                if (tab.dark) view.evaluateJavascript("window.__tvbDark && window.__tvbDark(true)", null);
+                if (tab.zoomIdx != PAGE_ZOOM_DEFAULT) view.evaluateJavascript(Inject.jsZoom(PAGE_ZOOMS[tab.zoomIdx]), null);
+            }
             if (view == currentWeb()) {
                 progress.setVisibility(View.GONE);
                 if (mode == MODE_MOUSE) {
+                    view.evaluateJavascript(Inject.JS_MOUSE, null);
                     view.evaluateJavascript("window.__tvb && (window.__tvb.setSpeed("
                             + Prefs.mouseSpeedValue(MainActivity.this) + "), window.__tvb.show())", null);
                 }
@@ -495,6 +514,46 @@ public class MainActivity extends Activity {
             if (request != null && request.isForMainFrame()) {
                 showErrorPage(view, String.valueOf(request.getUrl()), String.valueOf(error.getDescription()));
             }
+        }
+
+        @Override
+        public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+            BrowserTab tab = findTab(view);
+            if (tab == null) return true;
+            boolean active = view == currentWeb();
+            if (active) {
+                if (fullscreenView != null) {
+                    root.removeView(fullscreenView);
+                    fullscreenView = null;
+                    fullscreenCallback = null;
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
+                // Do not send input or evaluate JS on the dead renderer during cleanup.
+                if (entryOverlay != null) root.removeView(entryOverlay);
+                entryOverlay = null;
+                addrEdit = null;
+                keypad = null;
+                entryHint = null;
+                if (overlayView != null) root.removeView(overlayView);
+                overlayView = null;
+                homeBackdrop(false);
+                mode = MODE_PAGE;
+                mouseBadge.setVisibility(View.GONE);
+                okHeld = false;
+                mouseDragging = false;
+                touchDownTime = 0;
+            }
+            webContainer.removeView(view);
+            view.destroy();
+            tab.web = createWebView();
+            tab.web.getSettings().setUserAgentString(Prefs.userAgent(MainActivity.this, tab.desktop));
+            if (active) {
+                selectTab(tabs.indexOf(tab));
+                showBanner("网页内核已恢复，请选择重新加载");
+            }
+            if (tab.home || tab.url.isEmpty()) loadHome(tab);
+            else showErrorPage(tab.web, tab.url, "网页进程已停止，请重新加载");
+            return true;
         }
 
         @Override
@@ -520,12 +579,15 @@ public class MainActivity extends Activity {
                 + "<p style='font-size:15px;word-break:break-all;color:#6e6e73'>" + HomePage.esc(url) + "</p>"
                 + "<a href='tvb://action/reload?u=" + Uri.encode(url) + "'>重新加载</a>"
                 + "</body></html>";
-        view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
+        tab.url = url;
+        view.loadDataWithBaseURL(ERROR_BASE, html, "text/html", "utf-8", null);
     }
 
     // ------------------------------------------------------------------ WebChromeClient
 
     private class TvChrome extends WebChromeClient {
+        private final WebView owner;
+        TvChrome(WebView owner) { this.owner = owner; }
 
         @Override
         public void onProgressChanged(WebView view, int newProgress) {
@@ -542,25 +604,31 @@ public class MainActivity extends Activity {
 
         @Override
         public void onShowCustomView(View view, CustomViewCallback callback) {
-            if (fullscreenView != null) {
+            if (fullscreenView != null || owner != currentWeb()) {
                 callback.onCustomViewHidden();
                 return;
             }
+            if (mode == MODE_ADDRESS) closeTextEntry();
+            if (mode == MODE_OVERLAY) closeOverlay();
+            if (mode == MODE_MOUSE) exitMouseMode();
             fullscreenView = view;
             fullscreenCallback = callback;
+            setWebFocusable(false);
             root.addView(view, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            view.requestFocus();
             immersive();
         }
 
         @Override
         public void onHideCustomView() {
-            removeFullscreenView();
+            if (owner == currentWeb()) removeFullscreenView();
         }
 
         @Override
         public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+            if (view != currentWeb() || mode != MODE_PAGE && mode != MODE_MOUSE) return false;
             WebView popup = createWebView();
             BrowserTab tab = new BrowserTab();
             tab.web = popup;
@@ -612,6 +680,7 @@ public class MainActivity extends Activity {
             fullscreenView = null;
         }
         fullscreenCallback = null;
+        setWebFocusable(mode == MODE_PAGE || mode == MODE_MOUSE);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (mode == MODE_PAGE) {
             WebView w = currentWeb();
@@ -716,7 +785,8 @@ public class MainActivity extends Activity {
         final String u = uri.getQueryParameter("u");
         ui.post(() -> {
             if (host.equals("panel")) {
-                if (path.endsWith("address")) openAddressBar();
+                if (path.endsWith("menu")) openMenu();
+                else if (path.endsWith("address")) openAddressBar();
                 else if (path.endsWith("bookmarks")) showBookmarksPanel();
                 else if (path.endsWith("history")) showHistoryPanel();
                 else if (path.endsWith("settings")) showSettingsPanel();
@@ -726,7 +796,7 @@ public class MainActivity extends Activity {
                 if (path.endsWith("reload")) {
                     WebView w = currentWeb();
                     if (w != null) {
-                        if (u != null && !u.isEmpty()) w.loadUrl(u);
+                        if (u != null && (u.startsWith("https://") || u.startsWith("http://") || u.equals(ENGINE_CHECK))) w.loadUrl(u);
                         else w.reload();
                     }
                 } else if (path.endsWith("home")) {
@@ -786,6 +856,7 @@ public class MainActivity extends Activity {
                         } else if (okHeld && !mouseDragging) {
                             // holding OK: the key-repeat event starts the drag (mousedown held)
                             mouseDragging = true;
+                            mouseGestureUntil = SystemClock.uptimeMillis() + 1500;
                             WebView mw = currentWeb();
                             if (mw != null) mw.evaluateJavascript("window.__tvb && window.__tvb.down()", null);
                             showBanner("拖拽中：方向键移动 · 松开确定键结束");
@@ -812,7 +883,7 @@ public class MainActivity extends Activity {
 
         // MODE_PAGE
         if (kc == KeyEvent.KEYCODE_MENU) {
-            if (down) openMenu();
+            if (up) openMenu();
             return true;
         }
         if (kc == KeyEvent.KEYCODE_SEARCH) {
@@ -820,7 +891,10 @@ public class MainActivity extends Activity {
             return true;
         }
         if (kc == KeyEvent.KEYCODE_BACK) {
-            if (down) handleBack();
+            if (up && !e.isCanceled()) {
+                if (e.getEventTime() - e.getDownTime() >= 550) openMenu();
+                else handleBack();
+            }
             return true;
         }
         if (kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER || kc == KeyEvent.KEYCODE_NUMPAD_ENTER) {
@@ -876,7 +950,18 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ overlays
 
+    private void homeBackdrop(boolean on) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            BrowserTab t = current();
+            // Real blur is reserved for the static home surface; arbitrary pages/video keep a cheap tinted backdrop.
+            webContainer.setRenderEffect(on && t != null && t.home
+                    ? android.graphics.RenderEffect.createBlurEffect(Ui.dp(this, 8), Ui.dp(this, 8),
+                        android.graphics.Shader.TileMode.CLAMP) : null);
+        }
+    }
+
     private void removeOverlayView() {
+        homeBackdrop(false);
         if (overlayView != null) {
             try { root.removeView(overlayView); } catch (Exception ignored) {}
             overlayView = null;
@@ -912,7 +997,7 @@ public class MainActivity extends Activity {
         mode = MODE_OVERLAY;
 
         FrameLayout overlay = new FrameLayout(this);
-        overlay.setBackgroundColor(0xC8000000);
+        overlay.setBackgroundColor(0x9408111D);
         overlay.setClipChildren(false);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -926,20 +1011,34 @@ public class MainActivity extends Activity {
         col.setBackground(Ui.panelBg(this));
         col.setElevation(Ui.dp(this, 18));
 
-        TextView title = Ui.text(this, "菜单", compact ? 22 : 28, Ui.TEXT, true);
+        BrowserTab tab = current();
+        String pageName = tab == null || tab.home ? "起始页" : shortLabel(tab.title, tab.url);
+        TextView title = Ui.text(this, "浏览器  ·  " + pageName, compact ? 18 : 23, Ui.TEXT, true);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
         col.addView(title, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        String[][] items = {
+        boolean narrow = getResources().getConfiguration().screenWidthDp < 520
+                && getResources().getConfiguration().screenHeightDp >= 540;
+        String[][] items = narrow ? new String[][] {
+                {"地址栏", "鼠标", "刷新"},
+                {"主页", "后退", "前进"},
+                {"收藏", "标签页", "书签"},
+                {"历史", "下载", "设置"},
+                {"阅读", "夜间", "放大"},
+                {"缩小", "桌面版", "原生模式"},
+                {"退出", "", ""}
+        } : new String[][] {
                 {"地址栏", "鼠标", "刷新", "主页"},
                 {"后退", "前进", "收藏", "标签页"},
                 {"书签", "历史", "下载", "设置"},
                 {"阅读", "夜间", "放大", "缩小"},
-                {"桌面版", "退出", "", ""}
+                {"桌面版", "原生模式", "退出", ""}
         };
         Button first = null;
         int gap = Ui.dp(this, compact ? 8 : 10);
-        int rowH = Ui.dp(this, compact ? 46 : 56);
+        int rowH = Ui.dp(this, compact ? 46 : narrow ? 46 : 56);
         for (String[] rowItems : items) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -958,7 +1057,8 @@ public class MainActivity extends Activity {
                     continue;
                 }
                 final String action = label;
-                Button b = Ui.button(this, label, compact ? 16 : 19);
+                String shown = "原生模式".equals(label) && tab != null && tab.nativeMode ? "遥控增强" : label;
+                Button b = Ui.button(this, shown, compact ? 15 : 18);
                 b.setSingleLine(true);
                 b.setEllipsize(TextUtils.TruncateAt.END);
                 b.setPadding(Ui.dp(this, 4), 0, Ui.dp(this, 4), 0);
@@ -988,6 +1088,8 @@ public class MainActivity extends Activity {
         root.addView(overlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         overlayView = overlay;
+        homeBackdrop(true);
+        Ui.reveal(col, this);
         raiseBanner();
         final Button ff = first;
         overlay.post(() -> {
@@ -1056,6 +1158,9 @@ public class MainActivity extends Activity {
             case "缩小":
                 zoomStep(-1);
                 break;
+            case "原生模式":
+                toggleNativeMode();
+                break;
             case "桌面版":
                 toggleDesktopMode();
                 break;
@@ -1072,6 +1177,7 @@ public class MainActivity extends Activity {
     private void toggleReader() {
         BrowserTab t = current();
         if (t == null) return;
+        if (t.nativeMode && !t.home) { showBanner("原生模式下请先恢复遥控增强"); return; }
         if (t.home) { showBanner("起始页不支持阅读模式"); return; }
         setReader(t, !t.readerOn);
     }
@@ -1088,6 +1194,7 @@ public class MainActivity extends Activity {
     private void toggleDark() {
         BrowserTab t = current();
         if (t == null) return;
+        if (t.nativeMode && !t.home) { showBanner("原生模式下请先恢复遥控增强"); return; }
         t.dark = !t.dark;
         t.web.evaluateJavascript("window.__tvbDark && window.__tvbDark(" + t.dark + ")", null);
         showBanner(t.dark ? "夜间模式已开启" : "夜间模式已关闭");
@@ -1096,6 +1203,7 @@ public class MainActivity extends Activity {
     private void zoomStep(int dir) {
         BrowserTab t = current();
         if (t == null) return;
+        if (t.nativeMode && !t.home) { showBanner("原生模式下请先恢复遥控增强"); return; }
         int idx = Math.max(0, Math.min(PAGE_ZOOMS.length - 1, t.zoomIdx + dir));
         if (idx == t.zoomIdx) {
             showBanner(dir > 0 ? "已放到最大" : "已缩到最小");
@@ -1106,11 +1214,23 @@ public class MainActivity extends Activity {
         showBanner("网页缩放：" + Math.round(PAGE_ZOOMS[idx] * 100) + "%");
     }
 
+    private void toggleNativeMode() {
+        BrowserTab t = current();
+        if (t == null || t.home) { showBanner("打开网页后可切换兼容模式"); return; }
+        t.nativeMode = !t.nativeMode;
+        t.dark = false;
+        t.readerOn = false;
+        t.zoomIdx = PAGE_ZOOM_DEFAULT;
+        t.web.reload();
+        showBanner(t.nativeMode ? "原生网页模式：保留网页自己的事件与动画"
+                : "已恢复遥控增强模式");
+    }
+
     private void toggleDesktopMode() {
         BrowserTab t = current();
         if (t == null) return;
         t.desktop = !t.desktop;
-        t.web.getSettings().setUserAgentString(t.desktop ? Prefs.UA_DESKTOP_STRING : Prefs.userAgent(this));
+        t.web.getSettings().setUserAgentString(Prefs.userAgent(this, t.desktop));
         if (!t.home) t.web.reload();
         showBanner(t.desktop ? "已切换为桌面版网站" : "已切换为手机版网站");
     }
@@ -1235,7 +1355,7 @@ public class MainActivity extends Activity {
         nextPanelFocus = -1;
 
         FrameLayout overlay = new FrameLayout(this);
-        overlay.setBackgroundColor(0xC8000000);
+        overlay.setBackgroundColor(0x9408111D);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         int pad = Ui.dp(this, 26);
@@ -1292,6 +1412,8 @@ public class MainActivity extends Activity {
         root.addView(overlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         overlayView = overlay;
+        homeBackdrop(true);
+        Ui.reveal(col, this);
         raiseBanner();
 
         list.post(() -> {
@@ -1450,11 +1572,10 @@ public class MainActivity extends Activity {
     }
 
     private void applySettingsToTabs() {
-        String ua = Prefs.userAgent(this);
         int zoom = Prefs.zoom(this);
         for (BrowserTab t : tabs) {
             WebSettings s = t.web.getSettings();
-            s.setUserAgentString(ua);
+            s.setUserAgentString(Prefs.userAgent(this, t.desktop));
             s.setTextZoom(zoom);
         }
     }
@@ -1530,6 +1651,12 @@ public class MainActivity extends Activity {
             });
             addRow(list, clear, null);
 
+            Button engine = listButton("网页内核与媒体自检", v -> {
+                closeOverlay();
+                openUrl(ENGINE_CHECK);
+            });
+            addRow(list, engine, null);
+
             Button about = listButton("关于 TVBrowser v" + BuildConfig.VERSION_NAME, v ->
                     showBanner("TVBrowser：为电视遥控器设计的浏览器"));
             addRow(list, about, null);
@@ -1572,7 +1699,7 @@ public class MainActivity extends Activity {
         }
 
         entryOverlay = new FrameLayout(this);
-        entryOverlay.setBackgroundColor(Ui.BG);
+        entryOverlay.setBackground(Ui.panelBg(this));
         final boolean compact = getResources().getDisplayMetrics().heightPixels < Ui.dp(this, 540);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -1705,6 +1832,7 @@ public class MainActivity extends Activity {
         entryOverlay.addView(col);
         root.addView(entryOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        Ui.reveal(col, this);
         entryOverlay.post(() -> { if (addrEdit != null) addrEdit.requestFocus(); });
         if (forPage) {
             ui.postDelayed(this::hideIme, 200);
@@ -1765,9 +1893,22 @@ public class MainActivity extends Activity {
 
     /** JS -> Java bridge for web pages. Only reports text-field focus; no page-controlled actions. */
     private class TvBridge {
+        private final WebView owner;
+        TvBridge(WebView owner) { this.owner = owner; }
+
+        private boolean currentOwner() {
+            return owner == currentWeb() && !isFinishing() && !isDestroyed();
+        }
+
+        private boolean mouseAllowed() {
+            return currentOwner() && mode == MODE_MOUSE
+                    && SystemClock.uptimeMillis() <= mouseGestureUntil;
+        }
+
         @JavascriptInterface
         public void onInputFocus(final String kind, final String hint, final String value) {
             ui.post(() -> {
+                if (!currentOwner() || current() == null || (current().nativeMode && !current().home)) return;
                 if (SystemClock.uptimeMillis() < ignoreInputUntil) return;
                 if (mode != MODE_PAGE && mode != MODE_MOUSE) return;
                 if (entryOverlay != null || fullscreenView != null) return;
@@ -1779,47 +1920,55 @@ public class MainActivity extends Activity {
         /** Real tap for clicks that JS cannot deliver (cross-origin iframes). Coordinates are CSS pixels. */
         @JavascriptInterface
         public void tapAt(final float x, final float y, final float vw, final float vh) {
-            ui.post(() -> realTap(x, y, vw, vh));
+            ui.post(() -> { if (mouseAllowed()) realTap(x, y, vw, vh); });
         }
 
         /** Real touch drag for native controls (range sliders) and cross-origin iframes: phase 0=down, 1=up, 2=move. */
         @JavascriptInterface
         public void touch(final int phase, final float x, final float y, final float vw, final float vh) {
-            ui.post(() -> touchEvent(phase, x, y, vw, vh));
+            ui.post(() -> { if (mouseAllowed()) touchEvent(phase, x, y, vw, vh); });
         }
 
         @JavascriptInterface
         public void onReaderExit() {
             ui.post(() -> {
                 BrowserTab t = current();
-                if (t != null) t.readerOn = false;
+                if (currentOwner() && t != null) t.readerOn = false;
             });
         }
     }
 
     private long touchDownTime = 0;
 
+    private boolean validTouch(float x, float y, float w, float h) {
+        return !Float.isNaN(x) && !Float.isNaN(y) && !Float.isInfinite(w) && !Float.isInfinite(h)
+                && w > 0 && h > 0 && x >= 0 && y >= 0 && x < w && y < h;
+    }
+
     private void touchEvent(int phase, float cssX, float cssY, float vw, float vh) {
         WebView w = currentWeb();
-        if (w == null || vw <= 0 || vh <= 0) return;
+        if (w == null || !validTouch(cssX, cssY, vw, vh)) return;
         float px = cssX / vw * w.getWidth();
         float py = cssY / vh * w.getHeight();
         long now = SystemClock.uptimeMillis();
         try {
             int action;
             if (phase == 0) { touchDownTime = now; action = MotionEvent.ACTION_DOWN; }
+            else if (touchDownTime == 0) return;
             else if (phase == 1) action = MotionEvent.ACTION_UP;
-            else action = MotionEvent.ACTION_MOVE;
+            else if (phase == 2) action = MotionEvent.ACTION_MOVE;
+            else return;
             MotionEvent ev = MotionEvent.obtain(touchDownTime, now, action, px, py, 0);
             ev.setSource(InputDevice.SOURCE_TOUCHSCREEN);
             w.dispatchTouchEvent(ev);
             ev.recycle();
+            if (phase == 1) touchDownTime = 0;
         } catch (Exception ignored) {}
     }
 
     private void realTap(float cssX, float cssY, float vw, float vh) {
         WebView w = currentWeb();
-        if (w == null || vw <= 0 || vh <= 0) return;
+        if (w == null || !validTouch(cssX, cssY, vw, vh)) return;
         float px = cssX / vw * w.getWidth();
         float py = cssY / vh * w.getHeight();
         long t = SystemClock.uptimeMillis();
@@ -1919,7 +2068,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ web input bridge: detect focused field, write value back
 
     private void checkActiveInput(WebView w) {
-        if (w == null || w != currentWeb()) return;
+        if (w == null || w != currentWeb() || (current().nativeMode && !current().home)) return;
         if (mode != MODE_PAGE && mode != MODE_MOUSE) return;
         if (entryOverlay != null || fullscreenView != null) return;
         w.evaluateJavascript(Inject.JS_ACTIVE_INPUT, value -> {
@@ -1975,6 +2124,16 @@ public class MainActivity extends Activity {
 
     private void exitMouseMode() {
         if (mode != MODE_MOUSE) return;
+        if (touchDownTime != 0) {
+            WebView cw = currentWeb();
+            if (cw != null) {
+                MotionEvent cancel = MotionEvent.obtain(touchDownTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL, 0, 0, 0);
+                cancel.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                cw.dispatchTouchEvent(cancel);
+                cancel.recycle();
+            }
+            touchDownTime = 0;
+        }
         mode = MODE_PAGE;
         okHeld = false;
         mouseDragging = false;
@@ -1992,10 +2151,12 @@ public class MainActivity extends Activity {
         WebView w = currentWeb();
         if (w == null) return;
         int rep = e.getRepeatCount();
+        mouseGestureUntil = SystemClock.uptimeMillis() + 1500;
         w.evaluateJavascript("window.__tvb && window.__tvb.move(" + dx + "," + dy + "," + rep + ")", null);
     }
 
     private void mouseClick() {
+        mouseGestureUntil = SystemClock.uptimeMillis() + 1500;
         WebView w = currentWeb();
         if (w == null) return;
         w.evaluateJavascript("window.__tvb && window.__tvb.click()", null);
@@ -2009,6 +2170,7 @@ public class MainActivity extends Activity {
     }
 
     private void mouseDragEnd() {
+        mouseGestureUntil = SystemClock.uptimeMillis() + 1500;
         WebView w = currentWeb();
         if (w == null) return;
         w.evaluateJavascript("window.__tvb && window.__tvb.up()", null);

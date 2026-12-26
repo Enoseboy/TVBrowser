@@ -12,13 +12,14 @@ final class Inject {
                 if (!document.getElementById('__tvb_style')) {
                   var st = document.createElement('style');
                   st.id = '__tvb_style';
-                  st.textContent = ':focus { outline: 3px solid rgba(255,255,255,0.8) !important; outline-offset: 3px !important; }';
+                  st.textContent = ':focus-visible { outline: 3px solid rgba(194,232,255,0.9) !important; outline-offset: 3px !important; }';
                   (document.head || document.documentElement).appendChild(st);
                 }
               } catch (e) {}
               var selector = '[onclick]:not([tabindex]), [role="button"]:not([tabindex]), [role="link"]:not([tabindex]), [role="tab"]:not([tabindex]), [role="menuitem"]:not([tabindex]), [role="checkbox"]:not([tabindex]), [role="switch"]:not([tabindex]), [role="radio"]:not([tabindex]), [role="option"]:not([tabindex]), [role="menuitemcheckbox"]:not([tabindex]), [role="menuitemradio"]:not([tabindex]), [role="combobox"]:not([tabindex]), [role="textbox"]:not([tabindex]), [role="searchbox"]:not([tabindex]), summary:not([tabindex])';
               function fix(root) {
                 try {
+                  if (root.matches && root.matches(selector)) root.setAttribute('tabindex', '0');
                   var list = root.querySelectorAll ? root.querySelectorAll(selector) : [];
                   for (var i = 0; i < list.length; i++) {
                     if (list[i].hasAttribute && !list[i].hasAttribute('tabindex')) list[i].setAttribute('tabindex', '0');
@@ -95,6 +96,7 @@ final class Inject {
                 return true;
               }
               document.addEventListener('keydown', function (ev) {
+                if (ev.defaultPrevented) return;
                 var kc = ev.keyCode;
                 var dx = 0;
                 var dy = 0;
@@ -106,8 +108,9 @@ final class Inject {
                 var ae = document.activeElement;
                 if (ae && ae !== document.body && ae !== document.documentElement) return;
                 if (pickFromNone(dx, dy)) ev.preventDefault();
-              }, true);
+              }, false);
               document.addEventListener('keydown', function (ev) {
+                if (ev.defaultPrevented) return;
                 var isEnter = ev.key === 'Enter' || ev.keyCode === 13;
                 if (!isEnter) return;
                 var el = document.activeElement;
@@ -119,7 +122,7 @@ final class Inject {
                 if ((el.hasAttribute && el.hasAttribute('onclick')) || /button|link|tab|menuitem|checkbox|switch|radio|option|combobox/.test(role)) {
                   try { el.click(); ev.preventDefault(); ev.stopPropagation(); } catch (e) {}
                 }
-              }, true);
+              }, false);
             })();
             """;
 
@@ -272,7 +275,7 @@ final class Inject {
                 var hit = hitAt(st.x, st.y);
                 if (!hit.el) return false;
                 var nativeCtl = false;
-                try { nativeCtl = !!(hit.el.matches && hit.el.matches('input[type="range"],input[type="color"],select,video')); } catch (e) {}
+                try { nativeCtl = !!(hit.el.matches && hit.el.matches('input[type="range"],input[type="color"],select,video,canvas')); } catch (e) {}
                 if (hit.cross || nativeCtl) {
                   // Native controls / cross-origin frames ignore synthetic events: drag with real touch.
                   st.nativeDrag = true;
@@ -309,9 +312,9 @@ final class Inject {
               NS.click = function () {
                 var hit = hitAt(st.x, st.y);
                 if (!hit.el) return;
-                if (hit.cross) {
-                  // Cross-origin iframe: JS events cannot reach inside, ask the native side for a real tap.
-                  if (window.TVBHost && window.TVBHost.tapAt) window.TVBHost.tapAt(st.x, st.y, window.innerWidth, window.innerHeight);
+                if (window.TVBHost && window.TVBHost.tapAt) {
+                  // Chromium receives a real touch; native controls, canvas and videos can require trusted input.
+                  window.TVBHost.tapAt(st.x, st.y, window.innerWidth, window.innerHeight);
                   return;
                 }
                 fire(hit, 'pointerdown', { pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1 });
